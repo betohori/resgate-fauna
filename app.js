@@ -3,7 +3,7 @@
    Lançamento offline no celular, registro único por animal, validação na hora,
    histórico de alterações e envio confirmado ao OneDrive. */
 
-const VERSAO_APP = '0.4.0';
+const VERSAO_APP = '0.5.0';
 
 /* =========================================================
    Utilidades
@@ -116,29 +116,36 @@ const Geo = {
     }
     return min;
   },
+  /* Aceita Polygon e também caminhos (LineString/LinearRing) desenhados em volta da área, que no Google Earth parecem polígonos */
   lerKML(texto) {
     const doc = new DOMParser().parseFromString(texto, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error('KML com erro de formato');
     const pms = [...doc.getElementsByTagNameNS('*', 'Placemark')];
+    const pontos = c => c.textContent.trim().split(/\s+/).map(s => s.split(',').map(Number)).filter(p => p.length >= 2 && isFinite(p[0]) && isFinite(p[1])).map(p => [p[0], p[1]]);
+    const fechar = pts => { if (pts.length >= 3 && (pts[0][0] !== pts.at(-1)[0] || pts[0][1] !== pts.at(-1)[1])) pts.push(pts[0]); return pts; };
     const out = [];
     for (const pm of pms) {
-      const nome = (pm.getElementsByTagNameNS('*', 'name')[0]?.textContent || 'Sem nome').trim();
-      const polys = [...pm.getElementsByTagNameNS('*', 'Polygon')];
-      const aneis = [];
-      for (const pg of polys) {
+      const nome = ([...pm.children].find(e => e.localName === 'name')?.textContent || 'Sem nome').trim();
+      const aneis = []; let deLinha = false;
+      for (const pg of pm.getElementsByTagNameNS('*', 'Polygon')) {
         const ob = pg.getElementsByTagNameNS('*', 'outerBoundaryIs')[0] || pg;
         const c = ob.getElementsByTagNameNS('*', 'coordinates')[0]; if (!c) continue;
-        const pts = c.textContent.trim().split(/\s+/).map(s => s.split(',').map(Number)).filter(p => p.length >= 2 && !isNaN(p[0]) && !isNaN(p[1])).map(p => [p[0], p[1]]);
-        if (pts.length >= 3) { if (pts[0][0] !== pts.at(-1)[0] || pts[0][1] !== pts.at(-1)[1]) pts.push(pts[0]); aneis.push(pts); }
+        const pts = fechar(pontos(c)); if (pts.length >= 4) aneis.push(pts);
       }
-      if (aneis.length) out.push({ nome, poligonos: aneis });
+      if (!aneis.length) for (const tag of ['LinearRing', 'LineString']) for (const ln of pm.getElementsByTagNameNS('*', tag)) {
+        if (ln.closest && ln.closest('Polygon')) continue;
+        const c = ln.getElementsByTagNameNS('*', 'coordinates')[0]; if (!c) continue;
+        const pts = fechar(pontos(c)); if (pts.length >= 4) { aneis.push(pts); deLinha = true; }
+      }
+      if (aneis.length) out.push({ nome, poligonos: aneis, deLinha });
     }
     return out;
   },
-  async lerKMZ(buf) { // leitor mínimo de ZIP para extrair o .kml
+  async lerKMZ(buf) { // leitor mínimo de ZIP: devolve o texto de TODOS os .kml de dentro do KMZ
     const dv = new DataView(buf); const u8 = new Uint8Array(buf);
     let eocd = -1; for (let i = u8.length - 22; i >= 0; i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     if (eocd < 0) throw new Error('KMZ inválido');
-    let p = dv.getUint32(eocd + 16, true); const n = dv.getUint16(eocd + 10, true);
+    let p = dv.getUint32(eocd + 16, true); const n = dv.getUint16(eocd + 10, true); const textos = [];
     for (let k = 0; k < n; k++) {
       const metodo = dv.getUint16(p + 10, true), tam = dv.getUint32(p + 20, true);
       const ln = dv.getUint16(p + 28, true), lx = dv.getUint16(p + 30, true), lc = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
@@ -146,13 +153,12 @@ const Geo = {
       if (/\.kml$/i.test(nome)) {
         const lln = dv.getUint16(off + 26, true), llx = dv.getUint16(off + 28, true), ini = off + 30 + lln + llx;
         const dados = u8.slice(ini, ini + tam);
-        if (metodo === 0) return new TextDecoder().decode(dados);
-        const ds = new Blob([dados]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-        return await new Response(ds).text();
+        textos.push(metodo === 0 ? new TextDecoder().decode(dados) : await new Response(new Blob([dados]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
       }
       p += 46 + ln + lx + lc;
     }
-    throw new Error('Nenhum .kml dentro do KMZ');
+    if (!textos.length) throw new Error('Nenhum .kml dentro do KMZ');
+    return textos;
   }
 };
 
@@ -213,12 +219,16 @@ function cadastrosPadrao() {
         'Peixes': ['Massa (g)*', 'Comprimento padrão (mm)*', 'Comprimento total (mm)'],
         'Invertebrados': ['Comprimento (mm)'],
       },
+      // Fármacos do Plano de Resgate: "Nome | concentração em mg/mL" (1% = 10 mg/mL). Conferir e completar.
+      farmacos: ['Quetamina 10% | 100', 'Xilazina 2% | 20', 'Metadona injetável |', 'Atropina 1% | 10', 'Dipirona (Algivet) |', 'Meloxicam 0,2% | 2', 'Lidocaína 1% | 10', 'Enrofloxacina 2,5% | 25', 'Enrofloxacina 10% | 100', 'Furosemida 10 mg/mL | 10', 'Epinefrina (Adren) 1 mg/mL | 1', 'Cloreto de potássio 19,1% | 191', 'Glicose 50% | 500'],
+      vias: ['IM', 'IV', 'SC', 'VO', 'Intracelomática', 'Intracardíaca', 'Tópica', 'Oftálmica', 'Imersão'],
       justificativasBiometria: ['Porte reduzido – risco de lesão na contenção', 'Estresse / risco de descompensação fisiológica', 'Soltura imediata, conforme o Plano de Resgate', 'Animal em óbito ou em estado grave', 'Outra'],
     },
     parametros: {
       // Colunas fixas da planilha do IAT
       empreendimento: 'Ampliação Mina Saivá', faseLicenciamento: 'LI', tipoEstudo: 'Resgate de Fauna', bacia: 'Rio Tacaniça', municipio: 'Rio Branco do Sul',
-      proximoNumCampo: 212,  // próximo "N° de campo" (ID ###) a ser atribuído na consolidação
+      proximoNumCampo: 212,
+      proximoNumFicha: 77,   // próxima ficha clínica (FC) – a Etapa 1 foi até FC76  // próximo "N° de campo" (ID ###) a ser atribuído na consolidação
       tolCapturaM: 0, tolSolturaM: 0, espacamentoSolturaM: 30, precisaoGpsM: 30, diasAlertaDoc: 30,
       // Sazonalidade (seca/úmida) por mês. Ago–dez copiados da planilha da Etapa 1; completar os demais.
       sazonalidade: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '', 7: '', 8: 'Seca', 9: 'Seca', 10: 'Seca', 11: 'Seca', 12: 'Seca' },
@@ -588,9 +598,9 @@ const ROTULOS = {
 function achatar(o, pre = '', out = {}) {
   for (const [k, v] of Object.entries(o || {})) {
     const c = pre ? `${pre}.${k}` : k;
-    if (['_ref', 'avisos', 'atualizadoEm', 'atualizadoPor', 'criadoEm', 'criadoPor', 'criadoPorNome', 'dev', 'id', 'conflito'].includes(c)) continue;
+    if (['_ref', 'avisos', 'ficha.avisos', 'atualizadoEm', 'atualizadoPor', 'criadoEm', 'criadoPor', 'criadoPorNome', 'dev', 'id', 'conflito'].includes(c)) continue;
     if (c === 'captura.prec' || c === 'captura.origem' || c === 'soltura.ponto.prec' || c === 'soltura.ponto.origem' || c === 'captura.ts' || c === 'soltura.ponto.ts') continue;
-    if (Array.isArray(v)) out[c] = v.join(',');
+    if (Array.isArray(v)) out[c] = v.every(x => typeof x !== 'object') ? v.join(',') : JSON.stringify(v);
     else if (v && typeof v === 'object') achatar(v, c, out);
     else out[c] = v;
   }
@@ -601,6 +611,8 @@ function valorLegivel(campo, v) {
   if (/Id$/.test(campo)) return pessoa(v)?.nome || especie(v)?.cientifico || area(v)?.nome || v;
   if (campo === 'destino.tipo') return DESTINOS[v] || v;
   if (campo === 'fotos') return `${String(v).split(',').filter(Boolean).length} foto(s)`;
+  if (/^ficha\.(prescricoes|evolucoes|eutanasia\.protocolo)$/.test(campo)) { try { return `${JSON.parse(v).length} item(ns)`; } catch { return String(v); } }
+  if (typeof v === 'boolean' || v === 'true' || v === 'false') return String(v) === 'true' ? 'sim' : 'não';
   if (/data/i.test(campo) && /^\d{4}-\d\d-\d\d$/.test(v)) return fmtData(v);
   return String(v);
 }
@@ -611,7 +623,7 @@ function diferencas(antes, depois) {
     if (String(va) === String(vd)) continue;
     // "preenchido" = correção de um dado que já existia (exige motivo). Dar destino a um animal em aberto ou incluir fotos não é correção.
     const preenchido = String(va) !== '' && va !== false && c !== 'fotos' && !(c === 'destino.tipo' && ['aberto', 'atendimento'].includes(va));
-    out.push({ campo: c, rotulo: ROTULOS[c] || (c.startsWith('biometria.valores.') ? 'Biometria – ' + c.slice(18) : c), de: va, para: vd, preenchido });
+    out.push({ campo: c, rotulo: ROTULOS[c] || ROTULOS_FICHA[c] || (c.startsWith('biometria.valores.') ? 'Biometria – ' + c.slice(18) : c.startsWith('ficha.') ? 'Ficha – ' + c.slice(6) : c), de: va, para: vd, preenchido });
   }
   return out;
 }
@@ -842,7 +854,7 @@ async function rotear() {
   saidaPendente = null; S.vez = (S.vez || 0) + 1;
   $$('nav.barra a').forEach(a => a.classList.toggle('at', a.dataset.r === r || (r === 'animal' && a.dataset.r === 'lista')));
   atualizarCabecalho(); window.scrollTo(0, 0);
-  const telas = { inicio: telaInicio, novo: () => telaAnimal(null), animal: () => telaAnimal(decodeURIComponent(arg)), lista: telaLista, solturas: () => telaSolturas(arg ? decodeURIComponent(arg) : ''), sync: telaSync, config: () => telaConfig(arg) };
+  const telas = { inicio: telaInicio, novo: () => telaAnimal(null), animal: () => telaAnimal(decodeURIComponent(arg)), lista: telaLista, solturas: () => telaSolturas(arg ? decodeURIComponent(arg) : ''), ficha: () => telaFicha(decodeURIComponent(arg || '')), sync: telaSync, config: () => telaConfig(arg) };
   await (telas[r] || telaInicio)();
 }
 window.addEventListener('hashchange', rotear);
@@ -896,6 +908,15 @@ async function telaInicio() {
   h += `<div class="cartao" style="margin-top:12px"><h2>Animais sem destino final (${pend.length})</h2>`;
   h += pend.length ? pend.map(a => itemAnimal(a, `${diasEntre(a.dataCaptura, hojeISO())} dia(s)`)).join('') : '<p class="suave">Nenhuma pendência.</p>';
   h += '</div>';
+  if (ehVet() || ehCoord()) {
+    const semFicha = S.animais.filter(a => !a.anulado && !a.ficha && ['atendimento', 'obito', 'eutanasia'].includes(a.destino.tipo));
+    const abertas = S.animais.filter(a => !a.anulado && a.ficha && !a.ficha.fechada);
+    const revisar = S.animais.filter(a => !a.anulado && (a.ficha?.avisos || []).some(x => x.cod === 'eutanasia_saudavel'));
+    h += `<div class="cartao"><h2>Fichas clínicas</h2>
+      ${revisar.length && ehCoord() ? `<div class="msg erro">Para revisão da coordenação (eutanásia de animal saudável): ${revisar.map(a => esc(rotuloCompleto(a))).join(', ')}</div>` : ''}
+      <h3>Sem ficha (${semFicha.length})</h3>${semFicha.map(a => itemAnimal(a, DESTINOS[a.destino.tipo])).join('') || '<p class="suave">Nenhum.</p>'}
+      <h3>Não assinadas (${abertas.length})</h3>${abertas.map(a => itemAnimal(a, `ficha aberta em ${fmtData(a.ficha.dataAtendimento)}`)).join('') || '<p class="suave">Nenhuma.</p>'}</div>`;
+  }
   if (conf.length) h += `<div class="cartao"><h2>Conflitos de numeração (${conf.length})</h2><p class="suave">Mesmo ID lançado em dois aparelhos. O coordenador deve anular um deles ou corrigir.</p>${conf.map(a => itemAnimal(a)).join('')}</div>`;
   el.innerHTML = h;
   $('#hB') && ($('#hB').onclick = gerarArquivoDoDia);
@@ -1135,6 +1156,9 @@ async function telaAnimal(id) {
   ${original?.avisos?.length ? `<div class="cartao"><h2>Avisos justificados</h2>${original.avisos.map(a => `<div class="msg aviso">${esc(a.texto)}<br><b>Justificativa:</b> ${esc(a.justificativa)}</div>`).join('')}</div>` : ''}
   ${original?.anulado ? '' : `<button class="btn pri bloco" id="btSalvar">💾 Salvar neste celular</button>`}
   ${original && ehCoord() && !original.anulado ? `<button class="btn perigo bloco" id="btAnular">Anular registro</button>` : ''}
+  ${original ? `<div class="cartao" style="margin-top:12px"><h2>Ficha clínica</h2>${original.ficha
+    ? `<p><b>${esc(rotuloFicha(original))}</b> · ${esc(original.ficha.condicaoFinal)} · ${original.ficha.fechada ? `assinada por ${esc(pessoa(original.ficha.fechadaPor)?.nome || '')}` : '<span class="etq aberto">não assinada</span>'}</p><a class="btn bloco" href="#ficha/${encodeURIComponent(original.id)}">Abrir ficha clínica</a>`
+    : ehVet() ? `<p class="suave">Este animal ainda não tem ficha clínica.</p><a class="btn pri bloco" href="#ficha/${encodeURIComponent(original.id)}">＋ Abrir ficha clínica</a>` : '<p class="suave">Sem ficha clínica. Só um veterinário abre a ficha.</p>'}</div>` : ''}
   ${original ? `<div class="cartao" style="margin-top:12px"><h2>Histórico</h2><div id="hist"></div></div>` : ''}`;
   el.innerHTML = h;
 
@@ -1273,6 +1297,306 @@ async function desenharHistorico(rid) {
 }
 
 /* =========================================================
+   Ficha clínica veterinária
+   (modelo "Ficha de Atendimento Médico-Veterinário – Mina Saivá")
+   A ficha fica dentro do registro do animal: herda os dados, vai no mesmo
+   histórico e no mesmo envio, e a condição final atualiza o destino.
+   ========================================================= */
+const CONDICOES_FINAIS = ['Em tratamento', 'Recuperado', 'Saudável', 'Óbito (descarte)', 'Óbito (colecionamento)'];
+const PROGNOSTICOS = ['Favorável', 'Reservado', 'Desfavorável'];
+const ROTULOS_FICHA = {
+  'ficha.dataAtendimento': 'Ficha – data do atendimento', 'ficha.condicaoInicial': 'Ficha – condição inicial', 'ficha.anamnese': 'Ficha – anamnese e condição clínica',
+  'ficha.diagnostico': 'Ficha – diagnóstico', 'ficha.prognostico': 'Ficha – prognóstico', 'ficha.tratamento': 'Ficha – tratamento', 'ficha.semTratamento': 'Ficha – sem tratamento',
+  'ficha.prescricoes': 'Ficha – prescrições', 'ficha.evolucoes': 'Ficha – evolução', 'ficha.observacoes': 'Ficha – observações', 'ficha.condicaoFinal': 'Ficha – condição final',
+  'ficha.dataDesfecho': 'Ficha – data do desfecho', 'ficha.causaObito': 'Ficha – causa do óbito', 'ficha.obitoManejo': 'Ficha – óbito ligado ao manejo',
+  'ficha.eutanasia.realizada': 'Ficha – eutanásia', 'ficha.eutanasia.protocolo': 'Ficha – protocolo de eutanásia', 'ficha.eutanasia.planoAnestesico': 'Ficha – plano anestésico confirmado',
+  'ficha.eutanasia.confirmacaoObito': 'Ficha – confirmação do óbito', 'ficha.eutanasia.motivo': 'Ficha – motivo da eutanásia', 'ficha.fechada': 'Ficha – assinada', 'ficha.numFicha': 'Nº da ficha (FC)', 'ficha.vetId': 'Ficha – veterinário'
+};
+const ehVet = () => usuario()?.perfil === 'vet';
+const fichaObito = f => /^Óbito/.test(f?.condicaoFinal || '');
+const rotuloFicha = r => r.ficha?.numFicha ? `FC${String(r.ficha.numFicha).padStart(2, '0')}` : 'Ficha sem nº';
+const massaG = r => { const v = Number(r.biometria?.valores?.['Massa (g)']); return v > 0 ? v : null; };
+const ehKCl = t => /cloreto de pot|\bkcl\b/i.test(t || '');
+function farmacosLista() { return (S.cad.listas.farmacos || []).map(t => { const [n, c] = t.split('|'); return { nome: (n || '').trim(), conc: Number(String(c || '').replace(',', '.')) || '' }; }).filter(f => f.nome); }
+function volumeML(p, massa) { const peso = Number(p.pesoG) || massa; return (p.dose > 0 && p.conc > 0 && peso > 0) ? p.dose * (peso / 1000) / p.conc : null; }
+const fmtVol = v => v == null ? '—' : (v < 0.01 ? v.toFixed(4) : v.toFixed(3)).replace('.', ',') + ' mL';
+function resumoPrescricao(p, massa) { const v = volumeML(p, massa); return `${p.farmaco} ${p.conc} mg/mL – ${p.dose} mg/kg ${p.via}${p.freq ? ' ' + p.freq : ''} (${Number(p.pesoG) || massa || '?'} g → ${fmtVol(v)})`; }
+
+function novaFicha(vetId) {
+  return {
+    vetId, abertaEm: new Date().toISOString(), dataAtendimento: hojeISO(), condicaoInicial: '', anamnese: '', diagnostico: '', prognostico: '',
+    semTratamento: false, tratamento: '', prescricoes: [], evolucoes: [], observacoes: '',
+    eutanasia: { realizada: 'Não', protocolo: [], planoAnestesico: false, confirmacaoObito: '', motivo: '' },
+    condicaoFinal: 'Em tratamento', dataDesfecho: '', causaObito: '', obitoManejo: '', fechada: false, fechadaEm: '', fechadaPor: '', numFicha: null, avisos: []
+  };
+}
+
+function validarFicha(r, fechar) {
+  const E = [], A = [], f = r.ficha, hoje = hojeISO(), ok = v => v !== undefined && v !== null && String(v).trim() !== '';
+  if (!ok(f.dataAtendimento)) E.push('Informe a data do atendimento.');
+  else { if (r.dataCaptura && f.dataAtendimento < r.dataCaptura) E.push('O atendimento não pode ser anterior à captura.'); if (f.dataAtendimento > hoje) E.push('A data do atendimento não pode ser no futuro.'); }
+  const vet = pessoa(f.vetId);
+  if (!vet || vet.perfil !== 'vet') E.push('A ficha precisa de um veterinário responsável do cadastro.');
+  const massa = massaG(r);
+  const checaLinhas = (l, nome) => l.forEach((p, i) => {
+    const q = `${nome} ${i + 1}`;
+    if (!ok(p.farmaco)) E.push(`${q}: informe o fármaco.`);
+    if (!(Number(p.conc) > 0)) E.push(`${q}: informe a concentração em mg/mL.`);
+    if (!(Number(p.dose) > 0)) E.push(`${q}: informe a dose em mg/kg.`);
+    if (!ok(p.via)) E.push(`${q}: informe a via.`);
+    if (!(Number(p.pesoG) > 0) && !massa) E.push(`${q}: sem massa na biometria do animal; informe o peso (estimado) em gramas.`);
+  });
+  checaLinhas(f.prescricoes || [], 'Prescrição');
+  const eu = f.eutanasia || {};
+  if (eu.realizada === 'Sim') {
+    if (!fichaObito(f)) E.push('Com eutanásia, a condição final precisa ser Óbito (descarte ou colecionamento).');
+    if (!(eu.protocolo || []).length) E.push('Eutanásia: registre o protocolo (fármacos, doses e via).');
+    checaLinhas(eu.protocolo || [], 'Protocolo de eutanásia');
+    if ((eu.protocolo || []).some(p => ehKCl(p.farmaco)) && !eu.planoAnestesico) E.push('Eutanásia com cloreto de potássio exige confirmar o animal em plano anestésico geral (Res. CFMV nº 1.000/2012).');
+    if (!ok(eu.motivo)) E.push('Eutanásia: informe o motivo.');
+    if (!ok(eu.confirmacaoObito)) E.push('Eutanásia: informe como o óbito foi confirmado.');
+    if (r.condicao === 'Saudável' || /saud[aá]vel|sem altera/i.test(f.condicaoInicial + ' ' + f.diagnostico))
+      A.push({ cod: 'eutanasia_saudavel', texto: 'Eutanásia de animal registrado como saudável. A Autorização Ambiental só prevê colecionar espécimes que vierem a óbito: a ficha ficará marcada para revisão da coordenação.' });
+  }
+  if (fichaObito(f)) {
+    if (!ok(f.dataDesfecho)) E.push('Informe a data do óbito.');
+    else { if (f.dataDesfecho < (f.dataAtendimento || '')) E.push('O óbito não pode ser anterior ao atendimento.'); if (f.dataDesfecho > hoje) E.push('A data do óbito não pode ser no futuro.'); }
+    if (!ok(f.causaObito)) E.push('Informe a causa (provável) do óbito.');
+    if (!ok(f.obitoManejo)) E.push('Informe se o óbito tem relação com a contenção ou o manejo.');
+  } else if (['Recuperado', 'Saudável'].includes(f.condicaoFinal) && ['obito', 'eutanasia'].includes(r.destino.tipo))
+    E.push(`A ficha diz "${f.condicaoFinal}", mas o animal está com destino ${DESTINOS[r.destino.tipo]}. Corrija um dos dois.`);
+  if (fechar) {
+    if (!ok(f.condicaoInicial)) E.push('Para assinar: descreva a condição inicial.');
+    if (!ok(f.anamnese)) E.push('Para assinar: preencha a anamnese e condição clínica.');
+    if (!ok(f.diagnostico)) E.push('Para assinar: preencha o diagnóstico.');
+    if (!ok(f.prognostico)) E.push('Para assinar: escolha o prognóstico.');
+    if (!f.semTratamento && !ok(f.tratamento) && !(f.prescricoes || []).length) E.push('Para assinar: descreva o tratamento ou marque "Não foram necessários tratamentos".');
+    if (f.condicaoFinal === 'Em tratamento') E.push('Para assinar: informe a condição final (a ficha é assinada no desfecho).');
+    const u = usuario();
+    if (u?.perfil !== 'vet') E.push('Só um veterinário pode assinar a ficha.');
+    else { const st = situacaoPessoa(u, f.dataAtendimento || hoje); if (!st.ok) E.push(`Assinatura bloqueada: ${st.prob.join('; ')}.`); if (!u.registro) E.push('Seu CRMV não está no cadastro da equipe.'); }
+    if (f.dataAtendimento && diasEntre(f.dataAtendimento, hoje) > 2) A.push({ cod: 'ficha_tardia', texto: `Ficha assinada ${diasEntre(f.dataAtendimento, hoje)} dias depois do atendimento (${fmtData(f.dataAtendimento)}).` });
+  }
+  // textos repetidos de outras fichas (revisão: FC33 e FC34 copiavam a FC02)
+  const norm = t => (t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  for (const campo of ['anamnese', 'tratamento', 'diagnostico']) {
+    const t = norm(f[campo]); if (t.length < 60) continue;
+    const igual = S.animais.find(a => a.id !== r.id && a.ficha && norm(a.ficha[campo]) === t);
+    if (igual) A.push({ cod: 'texto_repetido_' + campo, texto: `O texto de ${campo === 'tratamento' ? 'tratamento' : campo === 'anamnese' ? 'anamnese' : 'diagnóstico'} é idêntico ao da ficha de ${rotulo(igual)}. A avaliação deve ser individual.` });
+  }
+  return { erros: E, avisos: A };
+}
+
+/* A condição final da ficha manda no destino do animal: não há como divergir */
+function aplicarFichaAoAnimal(x) {
+  const f = x.ficha;
+  if (fichaObito(f) && f.dataDesfecho) {
+    const eut = f.eutanasia?.realizada === 'Sim';
+    x.destino = { ...x.destino, tipo: eut ? 'eutanasia' : 'obito', data: f.dataDesfecho };
+    x.obito = { causa: f.causaObito };
+    if (eut) x.eutanasia = { metodo: (f.eutanasia.protocolo || []).map(p => `${p.farmaco} ${p.dose} mg/kg ${p.via}`).join(' + '), motivo: f.eutanasia.motivo, responsavelId: f.vetId };
+    if (f.condicaoFinal === 'Óbito (colecionamento)') x.colecao = { ...x.colecao, destinado: true, instituicao: x.colecao.instituicao || (S.cad.listas.instituicoes || [])[0] || '' };
+    else x.colecao = { destinado: false, tombo: '', instituicao: '', dataEntrega: '' };
+  } else if (x.destino.tipo === 'aberto') {
+    x.destino = { ...x.destino, tipo: 'atendimento' }; x.atendimento = { dataEntrada: x.atendimento?.dataEntrada || f.dataAtendimento };
+  }
+  return x;
+}
+
+/* Componente de linhas de prescrição (também usado no protocolo de eutanásia) */
+function linhasPrescricao(cont, lista, massa, ro, aoMudar) {
+  const fs = farmacosLista(), vias = S.cad.listas.vias || [];
+  const desenhar = () => {
+    cont.innerHTML = lista.map((p, i) => `<div class="cartao" style="padding:10px;margin:8px 0;background:#faf9f5">
+      <div class="linha"><div style="flex:2">${L('Fármaco', true)}<input data-i="${i}" data-c="farmaco" list="dlFarm" value="${esc(p.farmaco || '')}" ${ro}></div><div>${L('Conc. (mg/mL)', true)}<input data-i="${i}" data-c="conc" type="number" step="any" inputmode="decimal" value="${esc(p.conc ?? '')}" ${ro}></div></div>
+      <div class="linha"><div>${L('Dose (mg/kg)', true)}<input data-i="${i}" data-c="dose" type="number" step="any" inputmode="decimal" value="${esc(p.dose ?? '')}" ${ro}></div><div>${L('Via', true)}<select data-i="${i}" data-c="via" ${ro}>${opcoes(vias, p.via)}</select></div></div>
+      <div class="linha"><div>${L('Frequência / duração')}<input data-i="${i}" data-c="freq" value="${esc(p.freq || '')}" placeholder="ex.: SID 5 dias" ${ro}></div><div>${L(massa ? `Peso (g) – biometria: ${String(massa).replace('.', ',')}` : 'Peso estimado (g)', !massa)}<input data-i="${i}" data-c="pesoG" type="number" step="any" inputmode="decimal" value="${esc(p.pesoG ?? '')}" placeholder="${massa ? 'usa a biometria' : ''}" ${ro}></div></div>
+      <p style="margin:8px 0 0"><b>Volume: <span data-vol="${i}">${fmtVol(volumeML(p, massa))}</span></b> ${ro ? '' : `<button type="button" class="etq" data-rm="${i}" style="border:0;float:right">remover</button>`}</p></div>`).join('') +
+      (ro ? '' : `<button type="button" class="btn bloco" data-add>＋ Adicionar fármaco</button>`) + `<datalist id="dlFarm">${fs.map(f => `<option value="${esc(f.nome)}">`).join('')}</datalist>`;
+    $$('[data-i]', cont).forEach(el => el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
+      const p = lista[el.dataset.i], c = el.dataset.c;
+      p[c] = ['conc', 'dose', 'pesoG'].includes(c) ? (el.value === '' ? '' : Number(el.value)) : el.value;
+      if (c === 'farmaco') { const f = fs.find(x => x.nome === el.value); if (f && f.conc) { p.conc = f.conc; $(`[data-i="${el.dataset.i}"][data-c="conc"]`, cont).value = f.conc; } }
+      $(`[data-vol="${el.dataset.i}"]`, cont).textContent = fmtVol(volumeML(p, massa)); aoMudar?.();
+    }));
+    $$('[data-rm]', cont).forEach(b => b.onclick = () => { lista.splice(Number(b.dataset.rm), 1); desenhar(); aoMudar?.(); });
+    $('[data-add]', cont) && ($('[data-add]', cont).onclick = () => { lista.push({ farmaco: '', conc: '', dose: '', via: '', freq: '', pesoG: '' }); desenhar(); aoMudar?.(); });
+  };
+  desenhar();
+}
+
+async function telaFicha(id) {
+  const u = usuario(), el = $('#tela');
+  if (!u) { location.hash = '#inicio'; return; }
+  const original = S.animais.find(a => a.id === id);
+  if (!original) { el.innerHTML = `<div class="msg erro">Animal ${esc(id)} não encontrado neste aparelho. Consolide os pacotes ou importe o arquivo do dia de quem fez a captura.</div>`; return; }
+  const r = clone(original), e = espR(r), massa = massaG(r);
+  $('#titulo').textContent = r.ficha ? rotuloFicha(r) : 'Ficha clínica';
+  if (!r.ficha) {
+    if (!ehVet()) { el.innerHTML = `<div class="msg info">${esc(rotuloCompleto(r))} ainda não tem ficha clínica. Só um veterinário abre a ficha.</div>`; return; }
+    const st = situacaoPessoa(u); if (!st.ok) { el.innerHTML = `<div class="msg erro">Ficha bloqueada para ${esc(u.nome)}: ${esc(st.prob.join('; '))}.</div>`; return; }
+    r.ficha = novaFicha(u.id);
+  }
+  const f = r.ficha; f.eutanasia ??= { realizada: 'Não', protocolo: [], planoAnestesico: false, confirmacaoObito: '', motivo: '' };
+  const ro = ehVet() ? '' : 'disabled';
+  const vet = pessoa(f.vetId) || {};
+  const coord = p => p && isFinite(p.lat) ? (u => `${u.zona}${u.letra} ${u.E} ${u.N}`)(Geo.paraUTM(p.lat, p.lon)) : '—';
+  const bioTxt = r.biometria?.realizada === 'Sim' ? Object.entries(r.biometria.valores || {}).map(([k, v]) => `${k}: ${String(v).replace('.', ',')}`).join(' · ') : r.biometria?.realizada === 'Não' ? `não realizada – ${r.biometria.justificativa}` : 'não informada';
+  const campoF = (k, rot, tipo = 'text', ob = false, extra = '') => `${L(rot, ob)}<input data-f="${k}" type="${tipo}" value="${esc(lerCaminho(f, k) ?? '')}" ${extra} ${ro}>`;
+  const texto = (k, rot, ob = false) => `${L(rot, ob)}<textarea data-f="${k}" ${ro}>${esc(lerCaminho(f, k) || '')}</textarea>`;
+  const selF = (k, rot, ops, ob = false) => `${L(rot, ob)}<select data-f="${k}" ${ro}>${opcoes(ops, lerCaminho(f, k))}</select>`;
+  el.innerHTML = `${f.fechada ? `<div class="msg ok">Assinada eletronicamente por <b>${esc(pessoa(f.fechadaPor)?.nome || '')}</b> – ${esc(pessoa(f.fechadaPor)?.conselho || 'CRMV')} ${esc(pessoa(f.fechadaPor)?.registro || '')}, em ${fmtDataHora(f.fechadaEm)}. Alterações agora exigem motivo e ficam no histórico.</div>` : ''}
+  ${(f.avisos || []).some(a => a.cod === 'eutanasia_saudavel') ? '<div class="msg erro">Ficha marcada para revisão da coordenação: eutanásia de animal registrado como saudável.</div>' : ''}
+  <div id="errosFicha"></div>
+  <div class="cartao"><h2>Identificação <span class="suave">(vem do registro do animal)</span></h2>
+    <table><tr><td>Nº da ficha</td><td><b>${esc(rotuloFicha(r))}</b> <span class="suave">(o número FC é dado na consolidação)</span></td></tr>
+    <tr><td>ID de campo</td><td>${esc(rotuloCompleto(r))}</td></tr><tr><td>Espécie</td><td><i>${esc(e.cientifico || '')}</i> – ${esc(e.popular || '')}</td></tr>
+    <tr><td>Captura</td><td>${fmtData(r.dataCaptura)} · ${coord(r.captura)}</td></tr><tr><td>Soltura</td><td>${r.destino.tipo === 'soltura' ? `${fmtData(r.destino.data)} · ${coord(r.soltura?.ponto)}` : '—'}</td></tr>
+    <tr><td>Resgate</td><td>${esc(nomeP(r.coletorId, r._ref?.coletor))}</td></tr><tr><td>Idade · Sexo</td><td>${esc(r.faixaEtaria)} · ${esc(r.sexo)}</td></tr>
+    <tr><td>Biometria</td><td>${esc(bioTxt)}</td></tr><tr><td>Veterinário</td><td>${esc(vet.nome || '')} ${vet.registro ? `– ${esc(vet.conselho)} ${esc(vet.registro)}` : ''}</td></tr></table>
+    <p class="suave">Para corrigir espécie, datas, coordenadas ou biometria, edite o registro do animal: a ficha acompanha.</p></div>
+  <div class="cartao"><h2>Atendimento</h2>
+    ${campoF('dataAtendimento', 'Data do atendimento', 'date', true, `max="${hojeISO()}"`)}
+    ${texto('condicaoInicial', 'Condição inicial (ferido, estressado, em óbito…)', true)}
+    ${texto('anamnese', 'Anamnese e condição clínica', true)}
+    ${texto('diagnostico', 'Diagnóstico', true)}
+    ${selF('prognostico', 'Prognóstico', PROGNOSTICOS, true)}</div>
+  <div class="cartao"><h2>Tratamento e procedimentos</h2>
+    <label class="chk"><input type="checkbox" data-f="semTratamento" ${f.semTratamento ? 'checked' : ''} ${ro}> Não foram necessários tratamentos ou procedimentos</label>
+    ${texto('tratamento', 'Procedimentos realizados')}
+    <h3>Prescrições <span class="suave">(dose em mg/kg; o app calcula o volume)</span></h3><div id="presc"></div></div>
+  <div class="cartao"><h2>Evolução</h2><div id="evol"></div>
+    ${ro ? '' : `<div class="linha"><div>${L('Data')}<input id="evD" type="date" value="${hojeISO()}" max="${hojeISO()}"></div></div>${L('Registro do dia')}<textarea id="evT"></textarea><button type="button" class="btn bloco" id="evAdd">＋ Adicionar à evolução</button>`}</div>
+  <div class="cartao"><h2>Desfecho</h2>
+    ${selF('condicaoFinal', 'Condição final', CONDICOES_FINAIS, true)}
+    <div id="blObito">${campoF('dataDesfecho', 'Data do óbito', 'date', true, `max="${hojeISO()}"`)}${texto('causaObito', 'Causa (provável) do óbito', true)}${selF('obitoManejo', 'O óbito tem relação com a contenção ou o manejo?', ['Não', 'Sim', 'Não é possível afirmar'], true)}
+      ${selF('eutanasia.realizada', 'Houve eutanásia?', ['Não', 'Sim'], true)}
+      <div id="blEut"><h3>Procedimento de eutanásia</h3><div id="proto"></div>
+        <label class="chk"><input type="checkbox" data-f="eutanasia.planoAnestesico" ${f.eutanasia.planoAnestesico ? 'checked' : ''} ${ro}> Animal confirmado em plano anestésico geral antes do agente final</label>
+        ${texto('eutanasia.confirmacaoObito', 'Como o óbito foi confirmado (ex.: ausência de batimentos, reflexos…)', true)}
+        ${texto('eutanasia.motivo', 'Motivo da eutanásia', true)}</div></div>
+    ${texto('observacoes', 'Observações')}</div>
+  ${ro ? '' : `<button class="btn bloco" id="fSalvar">💾 Salvar (rascunho)</button><button class="btn pri bloco" id="fAssinar">✍ ${f.fechada ? 'Salvar alterações da ficha assinada' : 'Assinar e fechar a ficha'}</button>`}
+  <button class="btn bloco" id="fPdf">🖨 Imprimir / salvar em PDF</button>
+  <a class="btn bloco" href="#animal/${encodeURIComponent(r.id)}">← Voltar ao registro do animal</a>`;
+
+  const presc = clone(f.prescricoes || []), proto = clone(f.eutanasia.protocolo || []), evol = clone(f.evolucoes || []);
+  linhasPrescricao($('#presc'), presc, massa, ro); linhasPrescricao($('#proto'), proto, massa, ro);
+  const desenharEvol = () => { $('#evol').innerHTML = evol.length ? evol.map(v => `<div class="hist"><b>${fmtData(v.data)}</b> · ${esc(pessoa(v.por)?.nome || '')}<br>${esc(v.texto)}</div>`).join('') : '<p class="suave">Sem registros de evolução.</p>'; };
+  desenharEvol();
+  $('#evAdd') && ($('#evAdd').onclick = () => { const t = $('#evT').value.trim(), d = $('#evD').value; if (!t || !d) return toast('Escreva o registro e a data.'); if (d < (r.dataCaptura || '')) return toast('Data anterior à captura.'); evol.push({ data: d, texto: t, por: u.id, em: new Date().toISOString() }); evol.sort((a, b) => a.data.localeCompare(b.data)); $('#evT').value = ''; desenharEvol(); });
+  const vis = () => {
+    const ob = /^Óbito/.test($('[data-f="condicaoFinal"]').value); $('#blObito').classList.toggle('oculto', !ob);
+    $('#blEut').classList.toggle('oculto', !(ob && $('[data-f="eutanasia.realizada"]').value === 'Sim'));
+  };
+  $('[data-f="condicaoFinal"]').addEventListener('change', vis); $('[data-f="eutanasia.realizada"]').addEventListener('change', vis); vis();
+
+  const lerFicha = () => {
+    const x = clone(r), g = x.ficha;
+    $$('[data-f]').forEach(i => gravarCaminho(g, i.dataset.f, i.type === 'checkbox' ? i.checked : i.value));
+    g.prescricoes = clone(presc); g.eutanasia.protocolo = clone(proto); g.evolucoes = clone(evol);
+    if (!/^Óbito/.test(g.condicaoFinal)) { g.dataDesfecho = ''; g.causaObito = ''; g.obitoManejo = ''; g.eutanasia = { realizada: 'Não', protocolo: [], planoAnestesico: false, confirmacaoObito: '', motivo: '' }; }
+    else if (g.eutanasia.realizada !== 'Sim') g.eutanasia = { realizada: 'Não', protocolo: [], planoAnestesico: false, confirmacaoObito: '', motivo: '' };
+    return x;
+  };
+  const inicial = JSON.stringify(lerFicha().ficha);
+  saidaPendente = async () => JSON.stringify(lerFicha().ficha) === inicial ? true : confirmar('Há alterações não salvas na ficha. Sair mesmo assim?', 'Sair sem salvar');
+  saidaPendente.hash = location.hash;
+
+  async function salvar(fechar) {
+    const x = lerFicha(), g = x.ficha;
+    if (fechar && !g.fechada) { g.fechada = true; g.fechadaEm = new Date().toISOString(); g.fechadaPor = u.id; g.vetId = u.id; }
+    aplicarFichaAoAnimal(x);
+    const vf = validarFicha(x, fechar || g.fechada), va = validar(x);
+    const erros = [...vf.erros, ...va.erros];
+    if (erros.length) { $('#errosFicha').innerHTML = `<div class="msg erro"><b>Não é possível salvar:</b><ul style="margin:6px 0 0;padding-left:18px">${erros.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`; $('#errosFicha').scrollIntoView({ block: 'center' }); return; }
+    $('#errosFicha').innerHTML = '';
+    const mud = diferencas(original, x);
+    if (original.ficha && !mud.length) return toast('Nada mudou.');
+    const corr = original.ficha?.fechada ? mud.filter(m => m.preenchido) : [];
+    const anteriores = new Map([...(original.ficha?.avisos || []), ...(original.avisos || [])].map(a => [a.cod, a.justificativa]));
+    const avisosF = vf.avisos, avisosA = va.avisos.filter(a => !(original.avisos || []).some(b => b.cod === a.cod));
+    const todos = [...avisosF, ...avisosA];
+    let motivo = '';
+    if (todos.length || corr.length) {
+      const ok = await dialogo(`${todos.length ? '<h3>Confira antes de salvar</h3>' + todos.map((a, i) => `<div class="msg aviso">${esc(a.texto)}</div><textarea data-j="${i}" placeholder="Justificativa">${esc(anteriores.get(a.cod) || '')}</textarea>`).join('') : ''}
+        ${corr.length ? `<h3>Correção de ficha assinada</h3><table>${corr.map(m => `<tr><td>${esc(m.rotulo)}</td><td>${esc(valorLegivel(m.campo, m.de))} → <b>${esc(valorLegivel(m.campo, m.para))}</b></td></tr>`).join('')}</table>${L('Motivo da correção', true)}<textarea id="mCor"></textarea>` : ''}`,
+        [{ t: 'Voltar', v: false }, { t: 'Salvar', v: true, pri: true, antes: () => { for (const t of $$('[data-j]', $('#dlg'))) if (t.value.trim().length < 5) { toast('Justifique cada aviso.'); return false; } if (corr.length && $('#mCor').value.trim().length < 5) { toast('Escreva o motivo da correção.'); return false; } } }]);
+      if (!ok) { if (fechar && !original.ficha?.fechada) { g.fechada = false; } return; }
+      $$('[data-j]', $('#dlg')).forEach(t => todos[Number(t.dataset.j)].justificativa = t.value.trim());
+      motivo = corr.length ? $('#mCor').value.trim() : '';
+    }
+    const agora = new Date().toISOString();
+    g.avisos = [...(original.ficha?.avisos || []).filter(a => !avisosF.some(b => b.cod === a.cod)), ...avisosF.map(a => ({ ...a, por: u.id, em: agora }))];
+    x.avisos = [...(original.avisos || []), ...avisosA.map(a => ({ ...a, por: u.id, em: agora }))];
+    x.atualizadoEm = agora; x.atualizadoPor = u.id; x._ref = refsDe(x);
+    const mud2 = diferencas(original, x).map(({ campo, rotulo, de, para }) => ({ campo, rotulo, de, para }));
+    await registrarEvento({ tipo: 'alterar', rid: x.id, snap: x, antes: original, mud: mud2, motivo: motivo || (fechar && !original.ficha?.fechada ? 'Ficha assinada' : !original.ficha ? 'Ficha clínica aberta' : ''), avisos: g.avisos });
+    saidaPendente = null; Sync.tentarAutomatico();
+    toast(fechar && !original.ficha?.fechada ? 'Ficha assinada.' : 'Ficha salva.');
+    rotear();
+  }
+  $('#fSalvar') && ($('#fSalvar').onclick = () => salvar(false));
+  $('#fAssinar') && ($('#fAssinar').onclick = () => salvar(true));
+  $('#fPdf').onclick = () => imprimirFicha(lerFicha());
+}
+
+/* Impressão no modelo da ficha (Imprimir › Salvar como PDF) */
+function imprimirFicha(r) {
+  const f = r.ficha, e = espR(r), massa = massaG(r), vet = pessoa(f.fechadaPor || f.vetId) || {};
+  const coord = p => p && isFinite(p.lat) ? (u => `${u.zona}${u.letra} ${u.E} ${u.N}`)(Geo.paraUTM(p.lat, p.lon)) : '';
+  const x = (cond) => cond ? 'X' : '&nbsp;';
+  const idade = r.faixaEtaria || '', sexo = r.sexo || '';
+  const bio = r.biometria?.realizada === 'Sim' ? Object.entries(r.biometria.valores || {}).map(([k, v]) => `${k}: ${String(v).replace('.', ',')}`).join('; ') : r.biometria?.realizada === 'Não' ? `Biometria não realizada: ${r.biometria.justificativa}${r.biometria.obs ? ' – ' + r.biometria.obs : ''}` : '';
+  const trat = [f.semTratamento ? 'Não foram necessários tratamentos ou procedimentos específicos.' : '', f.tratamento, ...(f.prescricoes || []).map(p => resumoPrescricao(p, massa))].filter(Boolean).join('<br>');
+  const eut = f.eutanasia?.realizada === 'Sim' ? `${(f.eutanasia.protocolo || []).map(p => resumoPrescricao(p, massa)).join('<br>')}<br>Plano anestésico geral confirmado: ${f.eutanasia.planoAnestesico ? 'sim' : 'não'}<br>Confirmação do óbito: ${esc(f.eutanasia.confirmacaoObito)}<br>Motivo: ${esc(f.eutanasia.motivo)}` : 'Não se aplica.';
+  const box = $('#impressao');
+  box.innerHTML = `<div class="fc"><p class="c"><b>MINA SAIVÁ (RIO BRANCO DO SUL, PR)</b><br><b>FICHA DE ATENDIMENTO MÉDICO-VETERINÁRIO</b></p>
+    <table><tr><td><b>N° da ficha:</b> ${esc(f.numFicha ? rotuloFicha(r) : '(a numerar)')}</td><td><b>ID de campo:</b> ${esc(r.numCampo ? 'ID ' + padID(r.numCampo) : '')} <small>(${esc(r.id)})</small></td></tr>
+    <tr><td><b>Data captura:</b> ${fmtData(r.dataCaptura)}</td><td><b>Data soltura:</b> ${r.destino.tipo === 'soltura' ? fmtData(r.destino.data) : ''}</td></tr>
+    <tr><td><b>Responsável pelo resgate:</b> ${esc(nomeP(r.coletorId, r._ref?.coletor))}</td><td><b>Responsável veterinário:</b> ${esc(vet.nome || '')}</td></tr>
+    <tr><td><b>Espécie:</b> <i>${esc(e.cientifico || '')}</i></td><td><b>Data do atendimento:</b> ${fmtData(f.dataAtendimento)}</td></tr>
+    <tr><td colspan="2"><b>Idade:</b> (${x(idade === 'Filhote')}) Filhote (${x(idade === 'Jovem')}) Juvenil (${x(idade === 'Adulto')}) Adulto (${x(!['Filhote', 'Jovem', 'Adulto'].includes(idade))}) Indeterm. &nbsp; <b>Sexo:</b> (${x(sexo === 'Macho')}) M (${x(sexo === 'Fêmea')}) F</td></tr>
+    <tr><td><b>Coordenada captura:</b> ${coord(r.captura)}</td><td><b>Coordenada soltura:</b> ${r.destino.tipo === 'soltura' ? coord(r.soltura?.ponto) : ''}</td></tr></table>
+    <p><b>Biometria:</b> ${esc(bio)}</p>
+    <p><b>Condição inicial (ferido, estressado, em óbito, etc.):</b> ${esc(f.condicaoInicial)}</p>
+    <p><b>Anamnese e condição clínica:</b> ${esc(f.anamnese)}</p>
+    <p><b>Diagnóstico e prognóstico:</b> ${esc(f.diagnostico)} Prognóstico: ${esc(f.prognostico)}.</p>
+    <p><b>Tratamento e procedimentos realizados:</b><br>${trat}</p>
+    ${(f.evolucoes || []).length ? `<p><b>Evolução:</b><br>${f.evolucoes.map(v => `${fmtData(v.data)} – ${esc(v.texto)}`).join('<br>')}</p>` : ''}
+    <p><b>Observações:</b> ${esc(f.observacoes)}${fichaObito(f) ? `<br>Óbito em ${fmtData(f.dataDesfecho)}. Causa: ${esc(f.causaObito)}. Relação com contenção/manejo: ${esc(f.obitoManejo)}.` : ''}</p>
+    <p><b>Procedimento de eutanásia:</b> ${eut}</p>
+    <p><b>Condição final:</b> (${x(f.condicaoFinal === 'Recuperado')}) Recuperado (${x(f.condicaoFinal === 'Saudável')}) Saudável (${x(f.condicaoFinal === 'Óbito (descarte)')}) Óbito (descarte) (${x(f.condicaoFinal === 'Óbito (colecionamento)')}) Óbito (colecionamento)</p>
+    <p><b>ASSINATURA MÉDICO VETERINÁRIO:</b> ${f.fechada ? `Assinado eletronicamente no aplicativo por ${esc(vet.nome || '')} – ${esc(vet.conselho || 'CRMV')} ${esc(vet.registro || '')} em ${fmtDataHora(f.fechadaEm)}.` : '<i>ficha não assinada (rascunho)</i>'}</p>
+    <p class="suave">Gerado pelo app Resgate de Fauna v${VERSAO_APP} em ${fmtDataHora(new Date().toISOString())}. Fotos: pasta do animal no OneDrive.</p></div>`;
+  window.print();
+}
+
+/* Índice consolidado das fichas (como o Anexo da revisão do setor de veterinária) */
+function linhasFichas() {
+  const rows = [['Ficha', 'ID', 'Código', 'Data atendimento', 'Espécie', 'Veterinário', 'CRMV', 'Condição final', 'Data do óbito', 'Causa do óbito', 'Óbito ligado ao manejo', 'Eutanásia', 'Massa (g)', 'Assinada', 'Assinada em', 'Avisos justificados']];
+  const fs = S.animais.filter(a => a.ficha && !a.anulado).sort((a, b) => (a.ficha.numFicha || 1e9) - (b.ficha.numFicha || 1e9) || (a.ficha.dataAtendimento || '').localeCompare(b.ficha.dataAtendimento || ''));
+  for (const r of fs) {
+    const f = r.ficha, v = pessoa(f.fechadaPor || f.vetId) || {};
+    rows.push([f.numFicha ? rotuloFicha(r) : '', r.numCampo ? `ID ${padID(r.numCampo)}` : '', r.id, fmtData(f.dataAtendimento), espR(r).cientifico, v.nome, v.registro, f.condicaoFinal, fmtData(f.dataDesfecho), f.causaObito, f.obitoManejo, f.eutanasia?.realizada, massaG(r) ?? '',
+      f.fechada ? 'Sim' : 'Não', fmtDataHora(f.fechadaEm), (f.avisos || []).map(a => `${a.texto} Justificativa: ${a.justificativa}`).join(' | ')]);
+  }
+  return rows;
+}
+async function atribuirNumFicha() {
+  const P = S.cad.parametros, u = usuario();
+  let n = Math.max(Number(P.proximoNumFicha) || 1, ...S.animais.map(a => (a.ficha?.numFicha || 0) + 1));
+  const fila = S.animais.filter(a => a.ficha && !a.ficha.numFicha && !a.anulado && !a.conflito).sort((a, b) => (a.ficha.dataAtendimento + a.ficha.abertaEm).localeCompare(b.ficha.dataAtendimento + b.ficha.abertaEm));
+  for (const a of fila) {
+    const snap = clone(a); snap.ficha.numFicha = n; snap.atualizadoEm = new Date().toISOString(); snap.atualizadoPor = u.id;
+    await registrarEvento({ tipo: 'alterar', rid: a.id, snap, antes: a, mud: [{ campo: 'ficha.numFicha', rotulo: 'Nº da ficha (FC)', de: '', para: `FC${String(n).padStart(2, '0')}` }], motivo: 'Numeração da ficha na consolidação' });
+    n++;
+  }
+  P.proximoNumFicha = n; await salvarCad();
+  return fila.length;
+}
+
+/* =========================================================
    Ajustes e cadastros
    ========================================================= */
 let abaConfig = 'aparelho';
@@ -1397,10 +1721,14 @@ async function cfgAreas(el) {
   $('#aF').onchange = async ev => {
     const f = ev.target.files[0]; if (!f) return;
     try {
-      const txt = /\.kmz$/i.test(f.name) ? await Geo.lerKMZ(await f.arrayBuffer()) : await f.text();
-      const l = Geo.lerKML(txt); if (!l.length) return toast('Nenhum polígono encontrado no arquivo.');
+      const textos = /\.kmz$/i.test(f.name) ? await Geo.lerKMZ(await f.arrayBuffer()) : [await f.text()];
+      const l = textos.flatMap(t => Geo.lerKML(t));
+      if (!l.length) return dialogo(`<div class="msg erro">Nenhuma área encontrada em ${esc(f.name)}.</div><p>O app procura polígonos e caminhos fechados (com pelo menos 3 pontos). Se o arquivo tiver só pontos (alfinetes), mande-o para ajuste.</p>`);
+      const linhas = l.filter(a => a.deLinha).map(a => a.nome);
       for (const a of l) S.cad.areas.push({ id: 'A' + Date.now().toString(36) + uidAleatorio(2), nome: a.nome, tipo: $('#aT').value, etapa: $('#aE').value.trim(), poligonos: a.poligonos, ativo: true, origem: f.name });
-      await salvarCad(); toast(`${l.length} área(s) importada(s).`); telaConfig();
+      await salvarCad(); toast(`${l.length} área(s) importada(s).`, 4000);
+      if (linhas.length) await dialogo(`<p>${l.length} área(s) importada(s).</p><div class="msg aviso">${linhas.length} delas estavam desenhadas como <b>caminho</b> (linha) e foram fechadas automaticamente: ${linhas.map(esc).join(', ')}. Confira no mapa de solturas se ficaram certas.</div>`);
+      telaConfig();
     } catch (e) { dialogo(`<div class="msg erro">Não foi possível ler o arquivo: ${esc(e.message)}</div>`); }
   };
   $$('[data-a]').forEach(i => i.onclick = async () => {
@@ -1415,7 +1743,7 @@ async function cfgAreas(el) {
 
 async function cfgListas(el) {
   const c = S.cad, P = c.parametros, ro = ehCoordTec() ? '' : 'disabled';
-  const nomes = { campanhas: 'Campanhas / fases (coluna "Número da campanha")', metodologias: 'Metodologias empregadas', fitofisionomias: 'Fitofisionomias', condicoes: 'Condições na captura', marcacoes: 'Tipos de marcação', instituicoes: 'Instituições de coleção', justificativasBiometria: 'Justificativas para biometria não realizada', metodosEutanasia: 'Métodos de eutanásia (vazio = texto livre)' };
+  const nomes = { campanhas: 'Campanhas / fases (coluna "Número da campanha")', metodologias: 'Metodologias empregadas', fitofisionomias: 'Fitofisionomias', condicoes: 'Condições na captura', marcacoes: 'Tipos de marcação', instituicoes: 'Instituições de coleção', justificativasBiometria: 'Justificativas para biometria não realizada', farmacos: 'Fármacos da ficha clínica ("Nome | concentração em mg/mL")', vias: 'Vias de administração', metodosEutanasia: 'Métodos de eutanásia (vazio = texto livre)' };
   el.innerHTML = avisoSoCoord() + `<div class="cartao"><h2>Limites dos avisos</h2>
     <div class="linha"><div>${L('Tolerância fora da frente de supressão (m)')}<input id="tC" type="number" value="${P.tolCapturaM}" ${ro}></div><div>${L('Tolerância fora da área de soltura (m)')}<input id="tS" type="number" value="${P.tolSolturaM}" ${ro}></div></div>
     <div class="linha"><div>${L('Espaçamento mínimo entre solturas da mesma espécie (m)')}<input id="tE" type="number" value="${P.espacamentoSolturaM}" ${ro}></div><div>${L('Precisão de GPS aceitável (m)')}<input id="tG" type="number" value="${P.precisaoGpsM}" ${ro}></div></div>
@@ -1452,12 +1780,16 @@ async function cfgDados(el) {
     <p><b>${pendNum.length}</b> animal(is) sem Nº de campo. O próximo será <b>ID ${padID(Math.max(Number(S.cad.parametros.proximoNumCampo) || 1, ...S.animais.map(a => (a.numCampo || 0) + 1)))}</b>.</p>
     <p class="suave">Faça isto só neste aparelho (o do coordenador técnico) e depois de consolidar os pacotes de todos os celulares. Os números seguem a ordem de captura e nunca mudam depois de dados.</p>
     ${L('Atribuir para capturas até a data')}<input id="nAte" type="date" value="${ontem}" max="${hojeISO()}">
-    <button class="btn pri bloco" id="nAt" ${pendNum.length ? '' : 'disabled'}>Atribuir Nº de campo</button></div>` : ''}
+    <button class="btn pri bloco" id="nAt" ${pendNum.length ? '' : 'disabled'}>Atribuir Nº de campo</button>
+    <h3>Fichas clínicas (FC)</h3>
+    <p><b>${S.animais.filter(a => a.ficha && !a.ficha.numFicha && !a.anulado).length}</b> ficha(s) sem número. A próxima será <b>FC${Math.max(Number(S.cad.parametros.proximoNumFicha) || 1, ...S.animais.map(a => (a.ficha?.numFicha || 0) + 1))}</b>, em ordem de atendimento.</p>
+    <button class="btn bloco" id="nFc">Numerar fichas clínicas</button></div>` : ''}
   <div class="cartao"><h2>Planilhas</h2>
     <p class="suave">Com os registros deste aparelho (no aparelho do coordenador, inclui os pacotes consolidados). Abrem no Excel.</p>
     <button class="btn pri bloco" id="dI1">⤓ Padrão IAT – aba VERTEBRADOS</button>
     <button class="btn bloco" id="dI2">⤓ Padrão IAT – aba Coleção</button>
-    <button class="btn bloco" id="dP">⤓ Planilha completa de conferência</button></div>
+    <button class="btn bloco" id="dP">⤓ Planilha completa de conferência</button>
+    <button class="btn bloco" id="dF">⤓ Índice das fichas clínicas</button></div>
   <div class="cartao"><h2>Backup e transferência manual</h2>
     <p class="suave">Use quando não houver sinal por vários dias: gera um arquivo com todos os lançamentos e fotos deste celular para enviar por WhatsApp, e-mail ou cabo. O coordenador importa o arquivo no celular ou computador dele.</p>
     <button class="btn pri bloco" id="dD">⤓ Arquivo do dia (o que falta enviar)</button>
@@ -1468,6 +1800,8 @@ async function cfgDados(el) {
     <button class="btn bloco" id="dCe">⤓ Exportar cadastros</button>
     <label class="btn bloco">⤒ Importar cadastros<input id="dCi" type="file" accept=".json,application/json" class="oculto"></label></div>`;
   $('#dP').onclick = () => baixar(`conferencia_resgate_${hojeISO()}.csv`, csv(linhasPlanilha(S.animais)), 'text/csv;charset=utf-8');
+  $('#dF').onclick = () => baixar(`indice_fichas_${hojeISO()}.csv`, csv(linhasFichas()), 'text/csv;charset=utf-8');
+  $('#nFc') && ($('#nFc').onclick = async () => { if (!(await confirmar('Numerar as fichas clínicas sem número, em ordem de atendimento? Faça isso só neste aparelho e depois de consolidar.', 'Numerar'))) return; const t = await atribuirNumFicha(); toast(`${t} ficha(s) numerada(s).`); Sync.tentarAutomatico(); telaConfig(); });
   $('#dI1').onclick = () => baixar(`IAT_VERTEBRADOS_${hojeISO()}.csv`, csv(linhasIAT(S.animais)), 'text/csv;charset=utf-8');
   $('#dI2').onclick = () => baixar(`IAT_COLECAO_${hojeISO()}.csv`, csv(linhasIAT(S.animais, true)), 'text/csv;charset=utf-8');
   $('#nAt') && ($('#nAt').onclick = async () => {
@@ -1662,7 +1996,7 @@ async function telaSync() {
   <div class="cartao"><h2>Plano B: sem sinal por muito tempo</h2>
     <p class="suave">Gera um arquivo com tudo o que este celular ainda não enviou (lançamentos e fotos) para mandar por WhatsApp, e-mail ou cabo ao coordenador. Os dados continuam aqui e seguem para o OneDrive quando houver sinal; o coordenador pode importar o arquivo antes, sem duplicar nada.</p>
     <button class="btn pri bloco" id="sB">⤓ Gerar arquivo do dia</button></div>
-  ${ehCoord() ? `<div class="cartao"><h2>Coordenação</h2>
+  ${ehCoord() || ehVet() ? `<div class="cartao"><h2>${ehCoord() ? 'Coordenação' : 'Animais da equipe'}</h2>
     <p class="suave">Junta neste aparelho os pacotes enviados por todos os celulares. Depois exporte a planilha em Ajustes › Dados.</p>
     <button class="btn bloco" id="sC" ${Sync.conectado() && navigator.onLine ? '' : 'disabled'}>⤓ Consolidar pacotes da equipe</button>
     ${ehCoordTec() ? `<button class="btn bloco" id="sF" ${Sync.conectado() && navigator.onLine ? '' : 'disabled'}>🗂 Organizar fotos em "ID### - Espécie"</button>` : ''}

@@ -78,6 +78,14 @@ nav.barra a span{display:block;font-size:20px;line-height:1.1}
 .oculto{display:none!important}
 .chk{display:flex;align-items:center;gap:8px;font-weight:400}
 .chk input{width:22px;height:22px;min-height:0}
+#impressao{display:none}
+@media print{
+  body>*:not(#impressao){display:none!important}
+  #impressao{display:block;font:11pt/1.35 Arial,Helvetica,sans-serif;color:#000}
+  #impressao .c{text-align:center}#impressao table{width:100%;border-collapse:collapse;margin:6px 0}
+  #impressao td{border:1px solid #999;padding:4px 6px;font-size:10.5pt}#impressao p{margin:6px 0}
+  @page{size:A4;margin:16mm}
+}
 </style>
 </head>
 <body>
@@ -95,6 +103,7 @@ nav.barra a span{display:block;font-size:20px;line-height:1.1}
 </nav>
 <dialog id="dlg"><div class="corpo" id="dlgCorpo"></div><div class="pe" id="dlgPe"></div></dialog>
 <div id="toast"></div>
+<div id="impressao"></div>
 <script src="app.js"></script>
 </body>
 </html>

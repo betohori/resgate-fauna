@@ -1,5 +1,5 @@
 # Aplicativo de Resgate de Fauna – Mina Saivá
-Protótipo da Etapa 1 · versão 0.4.0 · 01/12/2026
+Protótipo · versão 0.5.0 · 01/12/2026
 
 ## O que já funciona
 
@@ -55,6 +55,30 @@ Protótipo da Etapa 1 · versão 0.4.0 · 01/12/2026
   - **O que entra na lista:** as 175 solturas da Etapa 1 (da planilha do IAT), as solturas lançadas no próprio celular e as da equipe. As da equipe chegam junto com os cadastros que o coordenador técnico publica (Envio › Publicar cadastros) ou exporta (Ajustes › Dados › Exportar cadastros). Por isso é bom publicar os cadastros depois de cada consolidação.
   - **"Abrir no mapa":** leva ao Google Maps. Sem sinal, funciona se a região tiver sido baixada antes nos Mapas off-line do Google Maps.
 - **Valores lembrados:** a campanha/fase, a frente, a metodologia e a fitofisionomia do último lançamento vêm preenchidas no próximo.
+
+## Ficha clínica veterinária (versão 0.5)
+
+A ficha segue o modelo "Ficha de Atendimento Médico-Veterinário – Mina Saivá" e funciona sem sinal, no celular ou no computador. Cada regra abaixo responde a um ponto da REVISAO_SETOR_VETERINARIA.
+
+- **Dentro do registro do animal:** a ficha **herda** o ID, o código, a espécie, as datas, as coordenadas, quem fez o resgate, a idade, o sexo e a biometria. Nada é redigitado. Ela vai no mesmo histórico e no mesmo envio ao OneDrive.
+- **Quem abre e quem assina:** só o veterinário abre. Só um veterinário com CRMV, CTF, ART e AA em dia **assina**. A assinatura eletrônica registra nome, CRMV, data e hora. Depois de assinada, qualquer correção exige motivo.
+- **Prescrição estruturada:** fármaco, concentração (mg/mL), **dose em mg/kg**, via e frequência. O app calcula o volume com a massa da biometria ou com um peso estimado. A lista de fármacos vem do Plano de Resgate, com as concentrações convertidas de % (1% = 10 mg/mL); confira e complete em Ajustes › Listas e limites.
+- **Eutanásia:**
+  - registra o protocolo completo, o motivo e como o óbito foi confirmado;
+  - cloreto de potássio sem "plano anestésico geral confirmado" **bloqueia** a ficha (Res. CFMV nº 1.000/2012);
+  - eutanásia de animal registrado como saudável gera aviso com justificativa e deixa a ficha marcada para revisão da coordenação (caso do ID109).
+- **Desfecho:** a condição final (Recuperado, Saudável, Óbito (descarte) ou Óbito (colecionamento)) **atualiza o destino do animal**: óbito, eutanásia e coleção. Ficha "Saudável" com animal em óbito é bloqueada.
+- **Óbito:** exige data, causa e a resposta "o óbito tem relação com a contenção ou o manejo?".
+- **Outras regras:**
+  - evolução diária;
+  - aviso quando a anamnese, o diagnóstico ou o tratamento forem idênticos aos de outra ficha;
+  - aviso quando a ficha é assinada mais de 2 dias depois do atendimento.
+- **Numeração:** o número FC é dado pelo coordenador técnico em Ajustes › Dados, em ordem de atendimento, a partir de FC77.
+- **Saídas:**
+  - "Imprimir / salvar em PDF" gera a ficha no modelo atual;
+  - o "Índice das fichas clínicas" (CSV) segue o formato do Anexo da revisão.
+- **Telas iniciais:** os veterinários e a coordenação veem os animais sem ficha e as fichas não assinadas.
+- **Consolidar:** o veterinário também pode consolidar os pacotes da equipe para ver os animais lançados nos celulares de campo.
 
 ## Segurança contra perda de dados
 
