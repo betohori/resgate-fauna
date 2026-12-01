@@ -1,5 +1,5 @@
 # Aplicativo de Resgate de Fauna – Mina Saivá
-Protótipo · versão 0.6.0 · 01/12/2026
+Protótipo · versão 0.7.0 · 01/12/2026
 
 ## O que já funciona
 
@@ -87,9 +87,20 @@ A ficha segue o modelo "Ficha de Atendimento Médico-Veterinário – Mina Saiv�
 - **Telas iniciais:** os veterinários e a coordenação veem os animais sem ficha e as fichas não assinadas.
 - **Consolidar:** o veterinário também pode consolidar os pacotes da equipe para ver os animais lançados nos celulares de campo.
 
+## Convites: o coordenador técnico decide quem usa cada aparelho e em que modo (versão 0.7)
+
+- **Aparelho novo:** abre bloqueado, na tela "Aparelho ainda não liberado". A pessoa não escolhe o próprio nome.
+- **Gerar convites:** em **Ajustes › Equipe › Gerar convites**, o coordenador técnico escolhe as pessoas e o modo (**teste** ou **uso real**). O app gera um arquivo por pessoa, para mandar por WhatsApp, e-mail ou cabo.
+- **O que o convite leva:** a pessoa, o modo e os cadastros atuais (equipe, espécies, áreas, listas e as solturas da equipe).
+- **Na equipe:** cada um abre o convite no app. O aparelho fica travado naquela pessoa e naquele modo. A equipe **não** troca de usuário nem de modo: só um novo convite muda.
+- **Passar para o uso real:** um convite "uso real" pode apagar automaticamente os dados de teste do aparelho (opção marcada por padrão).
+- **PIN do coordenador:** é definido em Ajustes › Aparelho. Com ele, o coordenador entra em qualquer aparelho (opção "Sou o coordenador técnico"). O PIN vai junto nos convites, guardado de forma cifrada.
+  - **Limitação:** o PIN impede o uso casual, mas não é uma senha forte. Use 6 a 8 números e não compartilhe.
+- **Quem pode participar:** só quem recebe convite. Pessoas desativadas no cadastro ficam bloqueadas quando os cadastros atualizados chegam ao aparelho.
+
 ## Modo de teste (versão 0.6)
 
-Serve para treinar a equipe e experimentar o app sem misturar com os registros oficiais. Fica em **Ajustes › Aparelho › Modo de teste**.
+Serve para treinar a equipe e experimentar o app sem misturar com os registros oficiais. Na equipe, o modo é definido pelo convite. No aparelho do coordenador técnico, também pode ser ligado em **Ajustes › Aparelho › Modo de teste**.
 
 - **Banco separado:** o aparelho passa a usar outro banco de dados.
 - **Identificação:** o topo do app fica **laranja** e o título mostra "MODO DE TESTE".

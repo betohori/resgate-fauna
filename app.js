@@ -3,7 +3,7 @@
    Lançamento offline no celular, registro único por animal, validação na hora,
    histórico de alterações e envio confirmado ao OneDrive. */
 
-const VERSAO_APP = '0.6.0';
+const VERSAO_APP = '0.7.0';
 
 /* =========================================================
    Utilidades
@@ -875,6 +875,61 @@ async function rotear() {
 window.addEventListener('hashchange', rotear);
 
 /* =========================================================
+   Convites: só o coordenador técnico decide quem usa cada aparelho e em que modo
+   ========================================================= */
+const hashPin = async pin => b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('resgate-fauna:' + pin)));
+const temPinCoord = () => S.cad.equipe.some(p => p.perfil === 'coordTec' && p.pinHash);
+async function conferirPin(p, pin) { return !p.pinHash || (await hashPin(pin)) === p.pinHash; }
+
+/* Lê o arquivo de convite. Se o modo muda, guarda o convite e recarrega no banco certo */
+async function abrirConvite(arq) {
+  let c; try { c = JSON.parse(await arq.text()); } catch { return dialogo('<div class="msg erro">Arquivo inválido.</div>'); }
+  if (c?.formato !== 'resgate-fauna/convite' || !c.cadastros || !c.pessoaId) return dialogo('<div class="msg erro">Este arquivo não é um convite do Resgate de Fauna.</div>');
+  const p = c.cadastros.equipe.find(x => x.id === c.pessoaId);
+  if (!p) return dialogo('<div class="msg erro">Convite sem a pessoa no cadastro.</div>');
+  if (!(await confirmar(`Convite para <b>${esc(p.nome)}</b>, em <b>${c.modo === 'teste' ? 'MODO DE TESTE' : 'USO REAL'}</b>, gerado por ${esc(c.geradoPorNome || '')} em ${fmtDataHora(c.geradoEm)}. Aplicar neste aparelho?`, 'Aplicar convite'))) return;
+  const querTeste = c.modo === 'teste';
+  if (querTeste === MODO_TESTE) { await aplicarConvite(c); location.hash = '#inicio'; rotear(); return; }
+  try {
+    localStorage.setItem('resgate-convite-pendente', JSON.stringify(c));
+    querTeste ? localStorage.setItem('resgate-modo-teste', '1') : localStorage.removeItem('resgate-modo-teste');
+  } catch { return dialogo('<div class="msg erro">O navegador não deixou trocar o modo. Abra o app pelo ícone instalado e tente de novo.</div>'); }
+  location.hash = '#inicio'; location.reload();
+}
+async function aplicarConvite(c) {
+  S.cad = migrarCadastros(clone(c.cadastros)); await DB.put('kv', S.cad, 'cadastros');
+  S.disp.usuarioId = c.pessoaId; S.disp.travado = true; S.disp.convite = { em: c.geradoEm, por: c.geradoPorNome, modo: c.modo, aplicadoEm: new Date().toISOString() };
+  await salvarDisp();
+  if (c.apagarTeste && !MODO_TESTE) { try { indexedDB.deleteDatabase('resgate-fauna-teste'); } catch { } }
+  toast(`Aparelho liberado para ${pessoa(c.pessoaId)?.nome || ''} (${c.modo === 'teste' ? 'modo de teste' : 'uso real'}).`, 5000);
+}
+async function conviteNaInicializacao() {
+  let c = null; try { c = JSON.parse(localStorage.getItem('resgate-convite-pendente') || 'null'); localStorage.removeItem('resgate-convite-pendente'); } catch { }
+  if (c) await aplicarConvite(c);
+}
+/* Coordenador: gera os arquivos de convite */
+async function dlgConvites() {
+  const ativos = S.cad.equipe.filter(p => p.ativo && p.sigla);
+  const ok = await dialogo(`<h3>Gerar convites</h3>
+    <p class="suave">Cada pessoa recebe um arquivo (por WhatsApp, e-mail ou cabo) e abre no app. O convite define quem usa o aparelho e o modo. Leva também os cadastros atuais. Só gera para quem está ativo e com sigla.</p>
+    ${L('Modo')}<select id="cvM"><option value="teste">Modo de teste (dados separados)</option><option value="real">Uso real</option></select>
+    <label class="chk" id="cvAL"><input type="checkbox" id="cvA" checked> Ao passar para uso real, apagar os dados de teste do aparelho</label>
+    <h3>Pessoas</h3>${ativos.map(p => `<label class="chk"><input type="checkbox" data-cv="${esc(p.id)}"> ${esc(p.nome)} <span class="etq">${esc(p.sigla)}</span> <span class="suave">${esc(PERFIS[p.perfil])}</span></label>`).join('') || '<p class="msg aviso">Ninguém ativo com sigla no cadastro.</p>'}`,
+    [{ t: 'Cancelar', v: false }, { t: 'Gerar', v: true, pri: true, antes: () => { if (!$$('[data-cv]:checked', $('#dlg')).length) { toast('Escolha ao menos uma pessoa.'); return false; } } }]);
+  if (!ok) return;
+  const modo = $('#cvM').value, apagarTeste = modo === 'real' && $('#cvA').checked, ids = $$('[data-cv]:checked', $('#dlg')).map(i => i.dataset.cv);
+  atualizarSolturasEquipe(); await salvarCad();
+  const u = usuario(), arquivos = ids.map(id => {
+    const p = pessoa(id);
+    const conteudo = JSON.stringify({ formato: 'resgate-fauna/convite', versao: 1, pessoaId: id, modo, apagarTeste, geradoEm: new Date().toISOString(), geradoPor: u.id, geradoPorNome: u.nome, cadastros: S.cad });
+    return new File([conteudo], `convite_${p.sigla}_${modo}_${hojeISO()}.json`, { type: 'application/json' });
+  });
+  if (navigator.canShare && navigator.canShare({ files: arquivos })) { try { await navigator.share({ files: arquivos, title: 'Convites – Resgate de Fauna' }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  for (const f of arquivos) { baixar(f.name, f); await new Promise(r => setTimeout(r, 400)); }
+  toast(`${arquivos.length} convite(s) gerado(s).`);
+}
+
+/* =========================================================
    Tela inicial e pendências
    ========================================================= */
 async function telaInicio() {
@@ -882,12 +937,21 @@ async function telaInicio() {
   const u = usuario(), el = $('#tela');
   let h = '';
   if (!u) {
-    h += `<div class="cartao"><h2>Quem está usando este celular?</h2>
-      <select id="selU">${opcoes(S.cad.equipe.filter(p => p.ativo).map(p => [p.id, `${p.nome} – ${PERFIS[p.perfil]}`]), '')}</select>
-      <button class="btn pri bloco" id="btU">Confirmar</button>
-      <p class="suave">A pessoa é escolhida do cadastro da equipe e fica registrada em cada lançamento.</p></div>`;
+    const coords = S.cad.equipe.filter(p => p.ativo && p.perfil === 'coordTec');
+    h += `<div class="cartao"><h2>Aparelho ainda não liberado</h2>
+      <p>Para usar o app, abra o <b>arquivo de convite</b> que o coordenador técnico enviou para você (WhatsApp, e-mail…). Salve o arquivo no aparelho e escolha-o aqui:</p>
+      <label class="btn pri bloco">📨 Abrir arquivo de convite<input id="cvF" type="file" accept=".json,application/json" class="oculto"></label></div>
+    <details class="cartao"><summary><b>Sou o coordenador técnico</b></summary>
+      <select id="selU">${opcoes(coords.map(p => [p.id, p.nome]), '')}</select>
+      ${temPinCoord() ? `${L('PIN do coordenador')}<input id="pinU" type="password" inputmode="numeric" autocomplete="off">` : '<p class="suave">Primeiro acesso: depois de entrar, defina seu PIN em Ajustes › Aparelho.</p>'}
+      <button class="btn bloco" id="btU">Entrar como coordenador</button></details>`;
     el.innerHTML = h;
-    $('#btU').onclick = async () => { const v = $('#selU').value; if (!v) return toast('Escolha uma pessoa.'); S.disp.usuarioId = v; await salvarDisp(); rotear(); };
+    $('#cvF').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) abrirConvite(f); };
+    $('#btU').onclick = async () => {
+      const p = pessoa($('#selU').value); if (!p) return toast('Escolha o coordenador.');
+      if (!(await conferirPin(p, $('#pinU')?.value || ''))) return toast('PIN incorreto.');
+      S.disp.usuarioId = p.id; S.disp.travado = false; await salvarDisp(); rotear();
+    };
     return;
   }
   if (MODO_TESTE) h += `<div class="msg aviso"><b>MODO DE TESTE.</b> Tudo o que for lançado aqui fica separado dos registros reais e pode ser apagado em Ajustes › Aparelho. No OneDrive, vai para a pasta TESTE.</div>`;
@@ -1734,9 +1798,17 @@ async function cfgAparelho(el) {
   const vez = S.vez;
   const est = navigator.storage?.estimate ? await navigator.storage.estimate().catch(() => null) : null;
   if (vez !== S.vez || !el.isConnected) return;
-  el.innerHTML = `<div class="cartao"><h2>Usuário deste celular</h2>
-    <select id="cU">${opcoes(S.cad.equipe.filter(p => p.ativo).map(p => [p.id, `${p.nome} – ${PERFIS[p.perfil]}`]), S.disp.usuarioId)}</select>
-    <button class="btn bloco" id="cUs">Trocar usuário</button></div>
+  const cv = S.disp.convite;
+  el.innerHTML = `<div class="cartao"><h2>Usuário e modo deste aparelho</h2>
+    <p><b>${esc(usuario()?.nome || '')}</b> · ${MODO_TESTE ? '<span class="etq aberto">MODO DE TESTE</span>' : '<span class="etq fim">uso real</span>'}</p>
+    ${cv ? `<p class="suave">Liberado por convite de ${esc(cv.por || '')} (${fmtDataHora(cv.em)}), aplicado em ${fmtDataHora(cv.aplicadoEm)}.</p>` : ''}
+    ${ehCoordTec() ? `<p class="suave">Como coordenador técnico, você define pessoa e modo dos aparelhos da equipe em Ajustes › Equipe › Gerar convites.</p>
+      ${L('Usar este aparelho como (só para conferir telas de outros perfis)')}<select id="cU">${opcoes(S.cad.equipe.filter(p => p.ativo).map(p => [p.id, `${p.nome} – ${PERFIS[p.perfil]}`]), S.disp.usuarioId)}</select>
+      <button class="btn bloco" id="cUs">Trocar usuário</button>
+      ${L(usuario()?.pinHash ? 'Alterar meu PIN de coordenador' : 'Definir meu PIN de coordenador (4 a 8 números)')}<input id="pinN" type="password" inputmode="numeric" autocomplete="off"><button class="btn bloco" id="pinS">Salvar PIN</button>`
+    : `<p class="suave">Pessoa e modo são definidos pelo coordenador técnico. Para mudar, peça um novo convite.</p>
+      <label class="btn bloco">📨 Abrir novo convite<input id="cvF2" type="file" accept=".json,application/json" class="oculto"></label>
+      <details><summary class="suave">Coordenador técnico</summary>${L('PIN')}<input id="pinV" type="password" inputmode="numeric" autocomplete="off"><select id="selV">${opcoes(S.cad.equipe.filter(p => p.ativo && p.perfil === 'coordTec').map(p => [p.id, p.nome]), '')}</select><button class="btn bloco" id="pinE">Entrar como coordenador</button></details>`}</div>
   <div class="cartao"><h2>Identificação do aparelho</h2>
     ${L('Nome do aparelho')}<input id="cN" value="${esc(S.disp.nome)}" placeholder="ex.: Celular da equipe 1">
     <p class="suave">Código interno: <b>${esc(S.disp.devId)}</b> · ${S.disp.seq || 0} lançamento(s) feitos aqui</p>
@@ -1745,17 +1817,32 @@ async function cfgAparelho(el) {
     <p>Próximo código neste celular: <b>${esc(proximoCodigo(hojeISO()) || 'defina a sigla do usuário')}</b></p>
     <p class="suave">Formato: SIGLA-DDMMAA-NN (sigla de quem lança, data da captura e sequência do dia). É gerado no celular, sem sinal, e não se repete entre pessoas. O Nº de campo contínuo da planilha do IAT (ID 212, ID 213…) é dado pelo coordenador técnico na consolidação.</p>
   </div>
-  <div class="cartao" style="${MODO_TESTE ? 'border-color:#b35c00' : ''}"><h2>Modo de teste</h2>
+  ${!ehCoordTec() ? '' : `<div class="cartao" style="${MODO_TESTE ? 'border-color:#b35c00' : ''}"><h2>Modo de teste deste aparelho</h2>
     ${MODO_TESTE ? `<p><b>Este aparelho está em MODO DE TESTE.</b> Os lançamentos ficam num banco separado e, no OneDrive, na pasta TESTE.</p>
       <button class="btn bloco" id="tSair">Sair do modo de teste (voltar aos dados reais)</button>
       <button class="btn perigo bloco" id="tApagar">Apagar todos os dados de teste</button>`
     : `<p class="suave">Para treinar a equipe ou experimentar o app sem misturar com os registros oficiais. O modo de teste começa com uma cópia dos cadastros (equipe, espécies, áreas) e usa um banco separado. Os dados reais continuam intactos.</p>
-      <button class="btn bloco" id="tEntrar">Entrar no modo de teste</button>`}</div>
+      <button class="btn bloco" id="tEntrar">Entrar no modo de teste</button>`}
+    <p class="suave">Os aparelhos da equipe mudam de modo só por convite (Ajustes › Equipe › Gerar convites).</p></div>`}
   <div class="cartao"><h2>Segurança dos dados neste celular</h2>
     <p>Armazenamento permanente: <b>${Persist.estado === true ? 'garantido' : Persist.estado === false ? 'NÃO garantido' : 'não informado pelo navegador'}</b>${est ? ` · em uso: ${(est.usage / 1048576).toFixed(1)} MB` : ''}</p>
     <p class="suave">No iPhone, abra pelo Safari e use Compartilhar › Adicionar à Tela de Início. No Android, use o menu do Chrome › Instalar app. Sempre abra pelo ícone instalado: é lá que os dados ficam guardados.</p>
     <p class="suave">Versão do app: ${VERSAO_APP}</p></div>`;
-  $('#cUs').onclick = async () => { const v = $('#cU').value; if (!v) return; S.disp.usuarioId = v; await salvarDisp(); atualizarCabecalho(); toast('Usuário trocado.'); telaConfig(); };
+  $('#cUs') && ($('#cUs').onclick = async () => {
+    const v = $('#cU').value; if (!v) return;
+    if (pessoa(v)?.perfil !== 'coordTec' && !temPinCoord()) return dialogo('<div class="msg aviso">Defina antes o seu PIN de coordenador (logo abaixo). Sem ele, você não consegue voltar ao perfil de coordenador neste aparelho.</div>');
+    S.disp.usuarioId = v; S.disp.travado = pessoa(v)?.perfil !== 'coordTec'; await salvarDisp(); atualizarCabecalho(); toast('Usuário trocado.'); telaConfig();
+  });
+  $('#pinS') && ($('#pinS').onclick = async () => {
+    const pin = $('#pinN').value.trim(); if (!/^\d{4,8}$/.test(pin)) return toast('O PIN deve ter de 4 a 8 números.');
+    usuario().pinHash = await hashPin(pin); await salvarCad(); toast('PIN salvo. Ele vai junto nos convites e cadastros.'); telaConfig();
+  });
+  $('#cvF2') && ($('#cvF2').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) abrirConvite(f); });
+  $('#pinE') && ($('#pinE').onclick = async () => {
+    const p = pessoa($('#selV').value); if (!p) return toast('Escolha o coordenador.');
+    if (!p.pinHash || !(await conferirPin(p, $('#pinV').value))) return toast('PIN incorreto.');
+    S.disp.usuarioId = p.id; S.disp.travado = false; await salvarDisp(); toast('Entrou como coordenador.'); telaConfig();
+  });
   $('#cNs').onclick = async () => { S.disp.nome = $('#cN').value.trim(); await salvarDisp(); atualizarCabecalho(); toast('Nome salvo.'); };
   const trocarModo = v => { try { v ? localStorage.setItem('resgate-modo-teste', '1') : localStorage.removeItem('resgate-modo-teste'); } catch { return toast('Este navegador não permite trocar o modo.'); } location.hash = '#inicio'; location.reload(); };
   $('#tEntrar') && ($('#tEntrar').onclick = async () => { if (await confirmar('Entrar no modo de teste? Os registros reais ficam guardados e voltam quando você sair do modo de teste.', 'Entrar')) trocarModo(true); });
@@ -1796,8 +1883,9 @@ async function cfgEquipe(el) {
     const s = situacaoPessoa(p);
     return `<div class="item" data-p="${esc(p.id)}"><div><b>${esc(p.nome)}</b> ${p.sigla ? `<span class="etq">${esc(p.sigla)}</span>` : '<span class="etq conf">sem sigla</span>'}<br><span class="suave">${esc(PERFIS[p.perfil])} · ${esc(p.conselho)} ${esc(p.registro)} · CTF ${fmtData(p.ctfValidade) || '—'} · ART ${fmtData(p.artValidade) || '—'}</span></div>
       <span class="etq ${!p.ativo ? 'anulado' : s.ok ? (s.alerta.length ? 'aberto' : 'fim') : 'conf'}">${!p.ativo ? 'inativo' : s.ok ? (s.alerta.length ? 'a vencer' : 'regular') : 'irregular'}</span></div>`;
-  }).join('')}${ehCoordTec() ? '<button class="btn pri bloco" id="pNovo">＋ Adicionar pessoa</button>' : ''}</div>`;
+  }).join('')}${ehCoordTec() ? '<button class="btn pri bloco" id="pNovo">＋ Adicionar pessoa</button><button class="btn bloco" id="pConv">📨 Gerar convites para os aparelhos</button>' : ''}</div>`;
   if (!ehCoordTec()) return;
+  $('#pConv').onclick = dlgConvites;
   $('#pNovo').onclick = async () => { const n = await dlgPessoa(); if (n) { S.cad.equipe.push(n); await salvarCad(); telaConfig(); } };
   $$('[data-p]').forEach(i => i.onclick = async () => { const p = pessoa(i.dataset.p); const n = await dlgPessoa(p); if (n) { Object.assign(p, n); await salvarCad(); telaConfig(); } });
 }
@@ -2170,6 +2258,7 @@ window.addEventListener('unhandledrejection', e => { if (!DB.db) e.preventDefaul
   try {
     await DB.abrir();
     await carregarEstado();
+    await conviteNaInicializacao();
     await Persist.pedir();
     try { await Sync.tratarRetorno(); } catch (e) { toast(e.message, 6000); }
     if ('serviceWorker' in navigator) { try { await navigator.serviceWorker.register('sw.js'); } catch { } }
