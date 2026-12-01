@@ -1,5 +1,5 @@
 # Aplicativo de Resgate de Fauna – Mina Saivá
-Protótipo · versão 0.5.2 · 01/12/2026
+Protótipo · versão 0.6.0 · 01/12/2026
 
 ## O que já funciona
 
@@ -86,6 +86,17 @@ A ficha segue o modelo "Ficha de Atendimento Médico-Veterinário – Mina Saiv�
   - o "Índice das fichas clínicas" (CSV) segue o formato do Anexo da revisão.
 - **Telas iniciais:** os veterinários e a coordenação veem os animais sem ficha e as fichas não assinadas.
 - **Consolidar:** o veterinário também pode consolidar os pacotes da equipe para ver os animais lançados nos celulares de campo.
+
+## Modo de teste (versão 0.6)
+
+Serve para treinar a equipe e experimentar o app sem misturar com os registros oficiais. Fica em **Ajustes › Aparelho › Modo de teste**.
+
+- **Banco separado:** o aparelho passa a usar outro banco de dados.
+- **Identificação:** o topo do app fica **laranja** e o título mostra "MODO DE TESTE".
+- **Cadastros:** começa com uma cópia dos cadastros reais (equipe, espécies, áreas e listas).
+- **OneDrive:** os envios vão para a subpasta **TESTE** da pasta do projeto.
+- **Sair:** "Sair do modo de teste" volta aos dados reais, que ficam intactos.
+- **Apagar:** "Apagar todos os dados de teste" remove só o banco de teste. É o único lugar do app onde se apaga algo.
 
 ## Segurança contra perda de dados
 

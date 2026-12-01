@@ -3,7 +3,7 @@
    Lançamento offline no celular, registro único por animal, validação na hora,
    histórico de alterações e envio confirmado ao OneDrive. */
 
-const VERSAO_APP = '0.5.2';
+const VERSAO_APP = '0.6.0';
 
 /* =========================================================
    Utilidades
@@ -25,11 +25,14 @@ function toast(t, ms = 2600) { const el = $('#toast'); el.textContent = t; el.st
 /* =========================================================
    Banco de dados local (IndexedDB)
    ========================================================= */
+/* Modo de teste: banco de dados separado no aparelho; nada se mistura com os registros reais */
+const MODO_TESTE = (() => { try { return localStorage.getItem('resgate-modo-teste') === '1'; } catch { return false; } })();
+const NOME_DB = MODO_TESTE ? 'resgate-fauna-teste' : 'resgate-fauna';
 const DB = {
   db: null,
-  abrir() {
+  abrir(nome = NOME_DB) {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('resgate-fauna', 1);
+      const r = indexedDB.open(nome, 1);
       r.onupgradeneeded = () => {
         const db = r.result;
         db.createObjectStore('kv');
@@ -44,6 +47,7 @@ const DB = {
     });
   },
   tx(stores, modo, fn) {
+    if (!this.db) return Promise.reject(new Error('Banco de dados fechado'));
     return new Promise((res, rej) => {
       const t = this.db.transaction(stores, modo);
       let out; const p = fn(t); if (p && p.then) p.then(v => out = v);
@@ -256,7 +260,17 @@ const S = {
   animais: [],
 };
 
+/* lê os cadastros do banco real (para o modo de teste começar com a equipe, espécies e áreas de verdade) */
+function lerCadastrosReais() {
+  return new Promise(res => {
+    const r = indexedDB.open('resgate-fauna', 1);
+    r.onupgradeneeded = () => { r.transaction.abort(); };
+    r.onerror = () => res(null);
+    r.onsuccess = () => { try { const q = r.result.transaction('kv').objectStore('kv').get('cadastros'); q.onsuccess = () => { res(q.result || null); r.result.close(); }; q.onerror = () => res(null); } catch { res(null); } };
+  });
+}
 async function carregarEstado() {
+  if (MODO_TESTE && !(await DB.get('kv', 'cadastros'))) { const real = await lerCadastrosReais(); if (real) await DB.put('kv', clone(real), 'cadastros'); }
   S.cad = migrarCadastros((await DB.get('kv', 'cadastros')) || cadastrosPadrao());
   if (!(await DB.get('kv', 'cadastros'))) await DB.put('kv', S.cad, 'cadastros');
   S.disp = await DB.get('kv', 'dispositivo');
@@ -828,6 +842,7 @@ const opcoes = (lista, sel, vazio = '— escolha —') => `<option value="">${va
 const L = (txt, ob) => `<label>${txt}${ob ? ' <span class="ob">*</span>' : ''}</label>`;
 
 function atualizarCabecalho() {
+  if (MODO_TESTE) { document.querySelector('header').style.background = '#b35c00'; document.querySelector('meta[name=theme-color]')?.setAttribute('content', '#b35c00'); }
   const u = usuario(), p = S.pendentes || 0;
   const env = Sync.ocupado ? '⇅ enviando…' : p ? `● ${p} a enviar` : (S.od.ultimoEnvio ? '✔ tudo enviado' : '');
   $('#estado').innerHTML = `${esc(u ? (siglaDe(u) ? siglaDe(u) + ' · ' : '') + u.nome.split(' ').slice(0, 2).join(' ') : 'sem usuário')}<br>${navigator.onLine ? 'com sinal' : 'sem sinal'}${env ? ' · ' + env : ''}`;
@@ -863,7 +878,7 @@ window.addEventListener('hashchange', rotear);
    Tela inicial e pendências
    ========================================================= */
 async function telaInicio() {
-  $('#titulo').textContent = 'Resgate de Fauna';
+  $('#titulo').textContent = MODO_TESTE ? 'Resgate · MODO DE TESTE' : 'Resgate de Fauna';
   const u = usuario(), el = $('#tela');
   let h = '';
   if (!u) {
@@ -875,6 +890,7 @@ async function telaInicio() {
     $('#btU').onclick = async () => { const v = $('#selU').value; if (!v) return toast('Escolha uma pessoa.'); S.disp.usuarioId = v; await salvarDisp(); rotear(); };
     return;
   }
+  if (MODO_TESTE) h += `<div class="msg aviso"><b>MODO DE TESTE.</b> Tudo o que for lançado aqui fica separado dos registros reais e pode ser apagado em Ajustes › Aparelho. No OneDrive, vai para a pasta TESTE.</div>`;
   const st = situacaoPessoa(u);
   if (!st.ok) h += `<div class="msg erro"><b>Lançamentos bloqueados para ${esc(u.nome)}:</b> ${esc(st.prob.join('; '))}. Procure o coordenador técnico.</div>`;
   for (const a of st.alerta) h += `<div class="msg aviso">${esc(a)}</div>`;
@@ -1729,12 +1745,26 @@ async function cfgAparelho(el) {
     <p>Próximo código neste celular: <b>${esc(proximoCodigo(hojeISO()) || 'defina a sigla do usuário')}</b></p>
     <p class="suave">Formato: SIGLA-DDMMAA-NN (sigla de quem lança, data da captura e sequência do dia). É gerado no celular, sem sinal, e não se repete entre pessoas. O Nº de campo contínuo da planilha do IAT (ID 212, ID 213…) é dado pelo coordenador técnico na consolidação.</p>
   </div>
+  <div class="cartao" style="${MODO_TESTE ? 'border-color:#b35c00' : ''}"><h2>Modo de teste</h2>
+    ${MODO_TESTE ? `<p><b>Este aparelho está em MODO DE TESTE.</b> Os lançamentos ficam num banco separado e, no OneDrive, na pasta TESTE.</p>
+      <button class="btn bloco" id="tSair">Sair do modo de teste (voltar aos dados reais)</button>
+      <button class="btn perigo bloco" id="tApagar">Apagar todos os dados de teste</button>`
+    : `<p class="suave">Para treinar a equipe ou experimentar o app sem misturar com os registros oficiais. O modo de teste começa com uma cópia dos cadastros (equipe, espécies, áreas) e usa um banco separado. Os dados reais continuam intactos.</p>
+      <button class="btn bloco" id="tEntrar">Entrar no modo de teste</button>`}</div>
   <div class="cartao"><h2>Segurança dos dados neste celular</h2>
     <p>Armazenamento permanente: <b>${Persist.estado === true ? 'garantido' : Persist.estado === false ? 'NÃO garantido' : 'não informado pelo navegador'}</b>${est ? ` · em uso: ${(est.usage / 1048576).toFixed(1)} MB` : ''}</p>
     <p class="suave">No iPhone, abra pelo Safari e use Compartilhar › Adicionar à Tela de Início. No Android, use o menu do Chrome › Instalar app. Sempre abra pelo ícone instalado: é lá que os dados ficam guardados.</p>
     <p class="suave">Versão do app: ${VERSAO_APP}</p></div>`;
   $('#cUs').onclick = async () => { const v = $('#cU').value; if (!v) return; S.disp.usuarioId = v; await salvarDisp(); atualizarCabecalho(); toast('Usuário trocado.'); telaConfig(); };
   $('#cNs').onclick = async () => { S.disp.nome = $('#cN').value.trim(); await salvarDisp(); atualizarCabecalho(); toast('Nome salvo.'); };
+  const trocarModo = v => { try { v ? localStorage.setItem('resgate-modo-teste', '1') : localStorage.removeItem('resgate-modo-teste'); } catch { return toast('Este navegador não permite trocar o modo.'); } location.hash = '#inicio'; location.reload(); };
+  $('#tEntrar') && ($('#tEntrar').onclick = async () => { if (await confirmar('Entrar no modo de teste? Os registros reais ficam guardados e voltam quando você sair do modo de teste.', 'Entrar')) trocarModo(true); });
+  $('#tSair') && ($('#tSair').onclick = async () => { if (await confirmar('Voltar aos dados reais? Os dados de teste continuam guardados até você apagá-los.', 'Voltar')) trocarModo(false); });
+  $('#tApagar') && ($('#tApagar').onclick = async () => {
+    if (!(await confirmar('Apagar TODOS os dados de teste deste aparelho (lançamentos, fotos e configurações de teste)? Os dados reais não são afetados. Isso não pode ser desfeito.', 'Apagar dados de teste'))) return;
+    const db = DB.db; DB.db = null; db.close(); const r = indexedDB.deleteDatabase('resgate-fauna-teste');
+    r.onsuccess = r.onerror = r.onblocked = () => trocarModo(false);
+  });
 }
 
 function dlgPessoa(p) {
@@ -1985,7 +2015,7 @@ const Sync = {
     if (!it.folder) throw new Error('O link compartilhado não é de uma pasta.');
     S.od.driveId = it.parentReference.driveId; S.od.folderId = it.id; S.od.pastaNome = it.name; S.od.pastaDe = S.od.shareUrl; await salvarOD();
   },
-  caminhoItem: c => `/drives/${S.od.driveId}/items/${S.od.folderId}:/${c.split('/').map(encodeURIComponent).join('/')}:`,
+  caminhoItem: c => `/drives/${S.od.driveId}/items/${S.od.folderId}:/${((MODO_TESTE ? 'TESTE/' : '') + c).split('/').map(encodeURIComponent).join('/')}:`,
   async subir(caminho, corpo, tipo) {
     const it = await this.graph(this.caminhoItem(caminho) + '/content', { method: 'PUT', headers: { 'Content-Type': tipo }, body: corpo });
     const tam = corpo instanceof Blob ? corpo.size : new TextEncoder().encode(corpo).length;
@@ -2135,6 +2165,7 @@ const Persist = {
   }
 };
 
+window.addEventListener('unhandledrejection', e => { if (!DB.db) e.preventDefault(); }); // ao trocar de modo, o banco fecha antes de recarregar
 (async function iniciar() {
   try {
     await DB.abrir();
