@@ -1,5 +1,5 @@
 # Aplicativo de Resgate de Fauna – Mina Saivá
-Protótipo da Etapa 1 · versão 0.2.0 · 01/12/2026
+Protótipo da Etapa 1 · versão 0.4.0 · 01/12/2026
 
 ## O que já funciona
 
@@ -37,6 +37,23 @@ Protótipo da Etapa 1 · versão 0.2.0 · 01/12/2026
   - **Padrão IAT (aba VERTEBRADOS):** as mesmas 26 colunas da "DADOS BRUTOS PADRÃO IAT.xlsx", mais a coluna do código individual.
   - **Padrão IAT (aba Coleção).**
   - **Planilha completa de conferência:** com destino, justificativas e lançador.
+- **Biometria por grupo:** a pergunta "Biometria realizada?" é obrigatória.
+  - **Se "Sim":** aparecem as medidas do grupo da espécie, e as marcadas com * são obrigatórias. Padrão:
+    - Anfíbios: massa e CRC;
+    - Répteis: massa, CRC, cauda e cauda autotomizada (s/n);
+    - Aves: massa, asa, cauda, tarso e cúlmen;
+    - Mamíferos: massa, cabeça-corpo, cauda, pé, orelha e antebraço.
+  - **Se "Não":** exige a justificativa (porte reduzido, estresse, soltura imediata conforme o Plano, estado grave ou outra, descrita).
+  - **Aviso:** animal que vai ao CETAS, a óbito ou a eutanásia sem biometria gera aviso.
+  - **Personalização:** o coordenador técnico ajusta as medidas em Ajustes › Listas e limites.
+  - **Planilha de conferência:** sai com uma coluna por medida.
+- **Solturas por espécie** (tela inicial › 🗺 Solturas), para consulta em campo sem sinal:
+  - **Lista:** todas as solturas conhecidas da espécie, cada uma com data, distância e direção a partir de onde você está (ex.: "22 m para SE").
+  - **Mapa simples, sem internet:** área de soltura, pontos das solturas, círculo do raio mínimo em volta de cada ponto e a sua posição.
+  - **"Posso soltar aqui?":** com o GPS lido, diz se você está dentro da área de soltura e se há solturas da mesma espécie a menos do espaçamento mínimo.
+  - **No formulário de soltura**, o botão "🗺 Mapa das solturas desta espécie" mostra o mesmo.
+  - **O que entra na lista:** as 175 solturas da Etapa 1 (da planilha do IAT), as solturas lançadas no próprio celular e as da equipe. As da equipe chegam junto com os cadastros que o coordenador técnico publica (Envio › Publicar cadastros) ou exporta (Ajustes › Dados › Exportar cadastros). Por isso é bom publicar os cadastros depois de cada consolidação.
+  - **"Abrir no mapa":** leva ao Google Maps. Sem sinal, funciona se a região tiver sido baixada antes nos Mapas off-line do Google Maps.
 - **Valores lembrados:** a campanha/fase, a frente, a metodologia e a fitofisionomia do último lançamento vêm preenchidas no próximo.
 
 ## Segurança contra perda de dados

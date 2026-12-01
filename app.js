@@ -3,7 +3,7 @@
    Lançamento offline no celular, registro único por animal, validação na hora,
    histórico de alterações e envio confirmado ao OneDrive. */
 
-const VERSAO_APP = '0.2.0';
+const VERSAO_APP = '0.4.0';
 
 /* =========================================================
    Utilidades
@@ -174,7 +174,17 @@ const DESTINOS_FINAIS = ['soltura', 'obito', 'eutanasia', 'encaminhamento'];
 // Espécies e status copiados da planilha "DADOS BRUTOS PADRÃO IAT.xlsx" (Etapa 1). Conferir antes de usar.
 const ESPECIES_ETAPA1 = [["Akodon sp.","Rato-do-mato","Mamíferos","NA","NA","NA"],["Amphisbaena sp.","Cobra-cega","Répteis","NA","NA","NA"],["Aplastodiscus albosignatus","Perereca-flautinha","Anfíbios","NC","LC","LC"],["Boana bischoffi","Perereca-de-inverno","Anfíbios","NC","LC","LC"],["Boana faber","Sapo-martelo","Anfíbios","NC","LC","LC"],["Bokermannohyla circumdata","Perereca-da-mata","Anfíbios","NC","LC","LC"],["Bothrops jararaca","Jararaca","Répteis","NC","LC","LC"],["Chironius bicarinatus","Cobra-cipó","Répteis","NC","LC","LC"],["Cricetidae","Rato-do-mato","Mamíferos","NA","NA","NA"],["Dipsas alternans","Dormideira","Répteis","NC","LC","LC"],["Dryophylax sp.","Cobra-espada","Répteis","NA","NA","NA"],["Enyalius iheringii","Camaleãozinho","Répteis","NC","LC","LC"],["Haddadus binotatus","Rã-do-folhiço","Anfíbios","NC","LC","LC"],["Ischnocnema henselii","Rã-da-floresta","Anfíbios","NC","LC","LC"],["Oxyrhopus clathratus","Falsa-coral","Répteis","NC","LC","LC"],["Physalaemus lateristriga","Rã-bugio","Anfíbios","NC","LC","LC"],["Placosoma glabellum","Lagarto","Répteis","NC","LC","LC"],["Proceratophrys boiei","Sapo-de-chifres","Anfíbios","NC","LC","LC"],["Rhinella ornata","Sapo-da-floresta","Anfíbios","NC","LC","LC"],["Rhinella sp.","-","Anfíbios","NA","NA","NA"],["Rodentia","-","Mamíferos","NA","NA","NA"],["Salvator merianae","Lagarto-teiú","Répteis","NC","LC","LC"],["Scinax perereca","Perereca","Anfíbios","NC","LC","LC"],["Urostrophus grilli","Papa-vento-do-rabo-rajado","Répteis","NC","LC","LC"],["Urostrophus vautieri","Iguaninha-rajada","Répteis","NC","LC","LC"],
   ["Rhinella icterica","Sapo-cururu","Anfíbios","","",""],["Didelphis aurita","Gambá-de-orelha-preta","Mamíferos","","",""],["Dipsas neuwiedi","Dormideira","Répteis","","",""],["Coendou spinosus","Ouriço-cacheiro","Mamíferos","","",""]];
+// Solturas da Etapa 1 (planilha "DADOS BRUTOS PADRÃO IAT.xlsx", colunas de soltura, UTM 22S SIRGAS 2000): [ID, data, espécie, E, N]
+const SOLTURAS_ETAPA1 = [["ID 001","2026-08-17","Boana faber",659958,7217285],["ID 002","2026-08-17","Bothrops jararaca",659869,7217286],["ID 003","2026-08-17","Enyalius iheringii",659833,7217224],["ID 004","2026-08-17","Bothrops jararaca",659872,7217290],["ID 005","2026-08-18","Enyalius iheringii",659777,7217179],["ID 006","2026-08-18","Enyalius iheringii",659791,7217212],["ID 007","2026-08-18","Enyalius iheringii",659852,7217281],["ID 009","2026-08-18","Bothrops jararaca",659872,7217290],["ID 015","2026-08-20","Urostrophus grilli",659865,7217244],["ID 017","2026-08-20","Enyalius iheringii",659926,7217286],["ID 018","2026-08-20","Haddadus binotatus",659897,7217256],["ID 020","2026-08-21","Enyalius iheringii",659869,7217248],["ID 021","2026-08-21","Aplastodiscus albosignatus",659856,7217248],["ID 022","2026-08-25","Bothrops jararaca",659778,7217171],["ID 023","2026-08-25","Enyalius iheringii",659672,7217166],["ID 024","2026-08-26","Enyalius iheringii",659728,7217165],["ID 025","2026-08-26","Enyalius iheringii",659756,7217165],["ID 026","2026-08-28","Enyalius iheringii",659532,7217168],["ID 027","2026-08-28","Bothrops jararaca",659616,7217136],["ID 028","2026-08-28","Enyalius iheringii",659336,7217170],["ID 029","2026-08-28","Enyalius iheringii",659588,7217167],["ID 030","2026-09-03","Enyalius iheringii",659784,7217134],["ID 032","2026-09-08","Enyalius iheringii",659851,7217217],["ID 033","2026-09-08","Urostrophus vautieri",659616,7217105],["ID 038","2026-09-14","Haddadus binotatus",659882,7217282],["ID 039","2026-09-15","Enyalius iheringii",659777,7217261],["ID 040","2026-09-15","Ischnocnema henselii",659882,7217282],["ID 041","2026-09-15","Ischnocnema henselii",659540,7217010],["ID 042","2026-09-15","Enyalius iheringii",659771,7217234],["ID 043","2026-09-15","Ischnocnema henselii",659507,7217005],["ID 044","2026-09-15","Rhinella ornata",659882,7217282],["ID 045","2026-09-15","Enyalius iheringii",659780,7217252],["ID 046","2026-09-15","Enyalius iheringii",659768,7217244],["ID 047","2026-09-15","Enyalius iheringii",659819,7217262],["ID 048","2026-09-15","Urostrophus vautieri",659594,7217028],["ID 049","2026-09-15","Enyalius iheringii",659594,7217028],["ID 050","2026-09-15","Enyalius iheringii",659510,7217010],["ID 051","2026-09-16","Ischnocnema henselii",659594,7217027],["ID 052","2026-09-16","Rhinella ornata",659594,7217028],["ID 053","2026-09-16","Enyalius iheringii",659540,7217010],["ID 054","2026-09-16","Enyalius iheringii",659539,7217011],["ID 055","2026-09-16","Enyalius iheringii",659904,7217277],["ID 056","2026-09-16","Enyalius iheringii",659823,7217170],["ID 057","2026-09-16","Enyalius iheringii",659828,7217174],["ID 058","2026-09-16","Enyalius iheringii",659782,7217142],["ID 059","2026-09-17","Enyalius iheringii",659781,7217143],["ID 060","2026-09-17","Bokermannohyla circumdata",659904,7217277],["ID 061","2026-09-17","Ischnocnema henselii",659399,7216988],["ID 062","2026-09-18","Urostrophus grilli",659396,7216986],["ID 063","2026-09-21","Ischnocnema henselii",659726,7217094],["ID 064","2026-09-21","Haddadus binotatus",659728,7217093],["ID 065","2026-09-23","Ischnocnema henselii",659916,7217274],["ID 066","2026-09-23","Urostrophus vautieri",659913,7217275],["ID 067","2026-09-23","Urostrophus vautieri",659913,7217275],["ID 069","2026-09-24","Ischnocnema henselii",659382,7216984],["ID 070","2026-09-24","Urostrophus vautieri",659162,7217234],["ID 071","2026-09-24","Ischnocnema henselii",659163,7217232],["ID 072","2026-09-24","Proceratophrys boiei",659170,7217247],["ID 073","2026-09-25","Physalaemus lateristriga",659163,7217232],["ID 074","2026-09-25","Rhinella ornata",659165,7217229],["ID 075","2026-09-25","Boana faber",659173,7217223],["ID 076","2026-09-25","Urostrophus vautieri",659141,7217355],["ID 077","2026-09-25","Urostrophus vautieri",659150,7217320],["ID 078","2026-09-25","Urostrophus vautieri",659355,7217010],["ID 079","2026-09-25","Urostrophus vautieri",659381,7216994],["ID 080","2026-09-28","Urostrophus vautieri",659371,7216995],["ID 081","2026-09-28","Urostrophus vautieri",659354,7217009],["ID 082","2026-09-28","Urostrophus vautieri",659355,7217009],["ID 083","2026-09-28","Haddadus binotatus",659125,7217172],["ID 084","2026-09-28","Ischnocnema henselii",659125,7217172],["ID 085","2026-09-28","Enyalius iheringii",659125,7217173],["ID 087","2026-09-29","Urostrophus vautieri",659125,7217172],["ID 088","2026-09-29","Boana bischoffi",659125,7217172],["ID 089","2026-09-29","Urostrophus vautieri",659554,7217018],["ID 090","2026-09-29","Enyalius iheringii",659545,7217015],["ID 091","2026-09-29","Ischnocnema henselii",659545,7217015],["ID 092","2026-09-30","Urostrophus grilli",659544,7217013],["ID 093","2026-09-30","Haddadus binotatus",659890,7217266],["ID 094","2026-10-02","Ischnocnema henselii",659897,7217271],["ID 095","2026-10-02","Rhinella ornata",659898,7217273],["ID 096","2026-10-02","Rhinella ornata",659895,7217253],["ID 097","2026-10-05","Ischnocnema henselii",659084,7217170],["ID 098","2026-10-05","Haddadus binotatus",659093,7217157],["ID 099","2026-10-05","Urostrophus vautieri",659084,7217141],["ID 100","2026-10-05","Urostrophus vautieri",659078,7217197],["ID 102","2026-10-05","Haddadus binotatus",659260,7217058],["ID 103","2026-10-07","Rhinella ornata",659131,7217098],["ID 104","2026-10-07","Haddadus binotatus",659151,7217081],["ID 105","2026-10-07","Enyalius iheringii",659159,7217285],["ID 106","2026-10-07","Haddadus binotatus",659148,7217358],["ID 107","2026-10-08","Enyalius iheringii",659139,7217398],["ID 108","2026-10-08","Haddadus binotatus",659141,7217330],["ID 110","2026-10-08","Urostrophus vautieri",659120,7217414],["ID 111","2026-10-08","Enyalius iheringii",659141,7217361],["ID 112","2026-10-08","Haddadus binotatus",659155,7217288],["ID 113","2026-10-08","Enyalius iheringii",659155,7217287],["ID 114","2026-10-08","Urostrophus vautieri",659765,7217154],["ID 115","2026-10-09","Ischnocnema henselii",659751,7217141],["ID 116","2026-10-09","Urostrophus grilli",659738,7217138],["ID 117","2026-10-09","Enyalius iheringii",659759,7217135],["ID 118","2026-10-09","Ischnocnema henselii",659760,7217134],["ID 119","2026-10-13","Ischnocnema henselii",659882,7217287],["ID 120","2026-10-13","Urostrophus grilli",659881,7217289],["ID 123","2026-10-13","Urostrophus grilli",659485,7216993],["ID 126","2026-10-14","Urostrophus vautieri",659506,7217007],["ID 127","2026-10-15","Ischnocnema henselii",659052,7217124],["ID 128","2026-10-15","Urostrophus grilli",659063,7217114],["ID 129","2026-10-15","Ischnocnema henselii",659063,7217122],["ID 130","2026-10-15","Urostrophus vautieri",659063,7217119],["ID 131","2026-10-15","Urostrophus grilli",659146,7217077],["ID 132","2026-10-19","Urostrophus vautieri",659174,7217075],["ID 133","2026-10-19","Rhinella ornata",659132,7217158],["ID 134","2026-10-19","Haddadus binotatus",659147,7217077],["ID 135","2026-10-19","Urostrophus vautieri",659174,7217075],["ID 136","2026-10-19","Bokermannohyla circumdata",659098,7217158],["ID 137","2026-10-19","Bokermannohyla circumdata",659084,7217140],["ID 138","2026-10-20","Boana faber",659145,7217160],["ID 139","2026-10-20","Enyalius iheringii",659114,7217168],["ID 140","2026-10-20","Urostrophus grilli",659130,7217186],["ID 141","2026-10-20","Urostrophus grilli",659094,7217165],["ID 142","2026-10-20","Urostrophus vautieri",659129,7217184],["ID 143","2026-10-20","Ischnocnema henselii",659495,7216988],["ID 144","2026-10-20","Haddadus binotatus",659482,7216991],["ID 145","2026-10-20","Urostrophus vautieri",659472,7216983],["ID 146","2026-10-21","Boana bischoffi",659494,7216987],["ID 147","2026-10-21","Haddadus binotatus",659462,7216988],["ID 149","2026-10-21","Urostrophus vautieri",659483,7216993],["ID 150","2026-10-22","Enyalius iheringii",659075,7217165],["ID 151","2026-10-22","Haddadus binotatus",659071,7217162],["ID 152","2026-10-22","Physalaemus lateristriga",659075,7217165],["ID 153","2026-10-22","Enyalius iheringii",659060,7217097],["ID 154","2026-10-22","Urostrophus vautieri",659056,7217094],["ID 155","2026-10-26","Enyalius iheringii",659180,7217164],["ID 156","2026-10-26","Bokermannohyla circumdata",659181,7217192],["ID 157","2026-10-27","Proceratophrys boiei",659764,7217149],["ID 158","2026-10-27","Enyalius iheringii",659411,7216972],["ID 160","2026-10-27","Enyalius iheringii",659409,7216972],["ID 161","2026-10-27","Enyalius iheringii",659756,7217149],["ID 162","2026-10-27","Urostrophus vautieri",659192,7217073],["ID 163","2026-10-27","Enyalius iheringii",659131,7217096],["ID 164","2026-10-28","Enyalius iheringii",659194,7217077],["ID 165","2026-10-28","Boana faber",659131,7217099],["ID 166","2026-10-28","Boana bischoffi",659910,7217277],["ID 168","2026-10-30","Boana bischoffi",659062,7217126],["ID 169","2026-10-30","Rhinella sp.",659915,7217243],["ID 170","2026-10-30","Ischnocnema henselii",659913,7217275],["ID 171","2026-11-03","Haddadus binotatus",659074,7217134],["ID 172","2026-11-04","Boana bischoffi",659074,7217132],["ID 175","2026-11-04","Urostrophus vautieri",659909,7217276],["ID 176","2026-11-04","Boana bischoffi",659913,7217274],["ID 177","2026-11-06","Ischnocnema henselii",659911,7217277],["ID 178","2026-11-06","Enyalius iheringii",659909,7217276],["ID 179","2026-11-06","Urostrophus vautieri",659071,7217126],["ID 180","2026-11-11","Boana faber",659906,7217283],["ID 181","2026-11-11","Boana bischoffi",659918,7217282],["ID 182","2026-11-12","Rhinella ornata",659149,7217206],["ID 183","2026-11-12","Urostrophus grilli",659146,7217196],["ID 186","2026-11-13","Chironius bicarinatus",659179,7217171],["ID 187","2026-11-13","Salvator merianae",659877,7217296],["ID 188","2026-11-13","Rhinella ornata",659149,7217206],["ID 190","2026-11-17","Haddadus binotatus",659068,7217542],["ID 191","2026-11-17","Enyalius iheringii",659049,7217512],["ID 193","2026-11-17","Ischnocnema henselii",659044,7217590],["ID 194","2026-11-18","Enyalius iheringii",658907,7217552],["ID 195","2026-11-18","Enyalius iheringii",658972,7217363],["ID 196","2026-11-18","Urostrophus grilli",658899,7217573],["ID 197","2026-11-19","Enyalius iheringii",659005,7217260],["ID 199","2026-11-23","Urostrophus vautieri",659120,7217410],["ID 200","2026-11-23","Bothrops jararaca",659128,7217194],["ID 201","2026-11-23","Boana bischoffi",659120,7217410],["ID 203","2026-11-25","Enyalius iheringii",659018,7217199],["ID 204","2026-11-25","Enyalius iheringii",659019,7217174],["ID 205","2026-11-26","Enyalius iheringii",659013,7217214],["ID 206","2026-11-26","Urostrophus grilli",659023,7217166],["ID 208","2026-11-26","Enyalius iheringii",659007,7217234]];
 const GRUPOS = ['Anfíbios', 'Répteis', 'Aves', 'Mamíferos', 'Peixes', 'Invertebrados'];
+/* "Massa (g)*" -> { nome: 'Massa (g)', obrig: true, sn: false } */
+function medidasDoGrupo(grupo) {
+  return (S.cad.listas.medidas?.[grupo] || []).map(t => {
+    const obrig = /\*\s*$/.test(t), nome = t.replace(/\*\s*$/, '').replace(/\./g, '').trim();
+    return { nome, obrig, sn: /\(s\/n\)/i.test(nome) };
+  }).filter(m => m.nome);
+}
+function todasMedidas() { const v = []; for (const g of GRUPOS) for (const m of medidasDoGrupo(g)) if (!v.includes(m.nome)) v.push(m.nome); return v; }
 
 function cadastrosPadrao() {
   return {
@@ -194,6 +204,16 @@ function cadastrosPadrao() {
       marcacoes: ['Sem marcação', 'Microchip', 'Anilha', 'Brinco', 'Corte de escamas', 'Outra'],
       instituicoes: ['MHNCI'],
       metodosEutanasia: [],
+      // Medidas da biometria por grupo: "Nome (unidade)"; * no fim = obrigatória quando a biometria é feita
+      medidas: {
+        'Anfíbios': ['Massa (g)*', 'CRC – comprimento rostro-cloacal (mm)*'],
+        'Répteis': ['Massa (g)*', 'CRC – comprimento rostro-cloacal (mm)*', 'Comprimento da cauda (mm)*', 'Cauda autotomizada/regenerada (s/n)'],
+        'Aves': ['Massa (g)*', 'Asa – corda alar (mm)*', 'Cauda (mm)', 'Tarso (mm)', 'Cúlmen (mm)'],
+        'Mamíferos': ['Massa (g)*', 'Comprimento cabeça-corpo (mm)*', 'Cauda (mm)*', 'Pé posterior (mm)', 'Orelha (mm)', 'Antebraço – morcegos (mm)'],
+        'Peixes': ['Massa (g)*', 'Comprimento padrão (mm)*', 'Comprimento total (mm)'],
+        'Invertebrados': ['Comprimento (mm)'],
+      },
+      justificativasBiometria: ['Porte reduzido – risco de lesão na contenção', 'Estresse / risco de descompensação fisiológica', 'Soltura imediata, conforme o Plano de Resgate', 'Animal em óbito ou em estado grave', 'Outra'],
     },
     parametros: {
       // Colunas fixas da planilha do IAT
@@ -209,6 +229,7 @@ function cadastrosPadrao() {
 function migrarCadastros(c) {
   const p = cadastrosPadrao();
   c.listas = { ...p.listas, ...c.listas }; c.parametros = { ...p.parametros, ...c.parametros };
+  c.listas.medidas = { ...p.listas.medidas, ...(c.listas.medidas || {}) };
   if (!c.listas.metodologias && c.listas.metodos) c.listas.metodologias = c.listas.metodos;
   for (const e of c.especies) e.origem ??= 'Nativa';
   for (const q of c.equipe) q.sigla ??= '';
@@ -356,7 +377,7 @@ function novoRegistro() {
   return {
     id: null, dataCaptura: hojeISO(), horaCaptura: horaLocal(), coletorId: S.disp.usuarioId || '', frenteId: S.disp.ultimo?.frenteId || '',
     captura: null, metodo: S.disp.ultimo?.metodo || '', fitofisionomia: S.disp.ultimo?.fitofisionomia || '', especieId: '', condicao: '', sexo: '', faixaEtaria: '',
-    pesoG: '', comprimentoMm: '', marcacao: { tipo: '', numero: '' }, fotos: [], obs: '',
+    biometria: { realizada: '', valores: {}, justificativa: '', obs: '' }, marcacao: { tipo: '', numero: '' }, fotos: [], obs: '',
     destino: { tipo: 'aberto', data: '' },
     soltura: { areaId: '', ponto: null, responsavelId: '' },
     obito: { causa: '' },
@@ -389,6 +410,22 @@ function validar(r) {
   if (!ok(r.faixaEtaria)) E.push('Faixa etária é obrigatória ("Não avaliado" é uma opção).');
   if (!ok(r.marcacao.tipo)) E.push('Marcação é obrigatória (escolha "Sem marcação" se for o caso).');
   else if (r.marcacao.tipo !== 'Sem marcação' && !ok(r.marcacao.numero)) E.push(`Informe o número/código da marcação (${r.marcacao.tipo}).`);
+  // biometria
+  const bio = r.biometria || {};
+  if (!ok(bio.realizada)) E.push('Informe se a biometria foi realizada.');
+  else if (bio.realizada === 'Sim') {
+    const meds = medidasDoGrupo(espR(r).grupo);
+    if (!meds.length && r.especieId) E.push(`Não há medidas cadastradas para o grupo ${espR(r).grupo}. O coordenador técnico define em Ajustes › Listas e limites.`);
+    for (const m of meds) {
+      const v = bio.valores?.[m.nome];
+      if (m.sn) { if (m.obrig && !ok(v)) E.push(`Biometria: informe "${m.nome}".`); continue; }
+      if (!ok(v)) { if (m.obrig) E.push(`Biometria: informe ${m.nome}.`); continue; }
+      if (!(Number(v) > 0)) E.push(`Biometria: ${m.nome} precisa ser um número maior que zero.`);
+    }
+  } else {
+    if (!ok(bio.justificativa)) E.push('Biometria não realizada: escolha a justificativa.');
+    else if (bio.justificativa === 'Outra' && !ok(bio.obs)) E.push('Biometria não realizada: descreva a justificativa.');
+  }
 
   // avisos de captura
   if (r.captura && isFinite(r.captura.lat)) {
@@ -428,7 +465,7 @@ function validar(r) {
       const ar = area(s.areaId);
       if (ar) { const d = Geo.distAteArea(s.ponto.lat, s.ponto.lon, ar); if (d !== null && d > P.tolSolturaM) A.push({ cod: 'soltura_fora', texto: `Soltura a ${Math.round(d)} m fora da área "${ar.nome}" (tolerância: ${P.tolSolturaM} m).` }); }
       const prox = solturasProximas(r);
-      if (prox.length) A.push({ cod: 'soltura_proxima', texto: `Soltura a menos de ${P.espacamentoSolturaM} m de ${prox.length} soltura(s) anterior(es) da mesma espécie: ${prox.map(p => `${rotulo(p.a)} (${Math.round(p.d)} m)`).join(', ')}.` });
+      if (prox.length) A.push({ cod: 'soltura_proxima', texto: `Soltura a menos de ${P.espacamentoSolturaM} m de ${prox.length} soltura(s) anterior(es) da mesma espécie: ${prox.map(p => `${p.s.rot} (${Math.round(p.d)} m)`).join(', ')}.` });
       if (s.ponto.prec && s.ponto.prec > P.precisaoGpsM) A.push({ cod: 'gps_soltura', texto: `Precisão do GPS na soltura de ±${Math.round(s.ponto.prec)} m (limite: ${P.precisaoGpsM} m).` });
     }
   }
@@ -440,6 +477,7 @@ function validar(r) {
     else if (pessoa(r.eutanasia.responsavelId)?.perfil !== 'vet') E.push('O responsável pela eutanásia precisa ser um veterinário do cadastro.');
     else { const st = situacaoPessoa(pessoa(r.eutanasia.responsavelId), r.destino.data || hoje); if (!st.ok) E.push(`Veterinário irregular: ${st.prob.join('; ')}.`); }
   }
+  if (['atendimento', 'obito', 'eutanasia'].includes(t) && r.biometria?.realizada === 'Não') A.push({ cod: 'sem_biometria', texto: `Animal com destino "${DESTINOS[t]}" sem biometria. O Plano de Resgate prevê biometria para animais que passam por atendimento.` });
   if ((t === 'obito' || t === 'eutanasia') && r.condicao === 'Saudável') A.push({ cod: 'saudavel_obito', texto: `Condição na captura "Saudável" com destino ${DESTINOS[t]}.` });
   if (r.colecao.destinado || ok(r.colecao.tombo)) {
     if (!['obito', 'eutanasia'].includes(t)) E.push('Tombo de coleção só é aceito com destino Óbito ou Eutanásia.');
@@ -452,22 +490,94 @@ function validar(r) {
   return { erros: E, avisos: A };
 }
 
-function solturasProximas(r) {
-  const P = S.cad.parametros, out = [];
-  const p = r.soltura.ponto; if (!p) return out;
+/* Solturas conhecidas de uma espécie: deste aparelho, da equipe (publicadas pelo coordenador) e da Etapa 1 */
+const normEsp = s => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+function solturasDaEspecie(cientifico, exceto) {
+  const n = normEsp(cientifico), out = [], vistos = new Set();
+  if (!n) return out;
   for (const a of S.animais) {
-    if (a.id === r.id || a.anulado || a.especieId !== r.especieId || a.destino.tipo !== 'soltura' || !a.soltura.ponto) continue;
-    const d = Geo.distM(p.lat, p.lon, a.soltura.ponto.lat, a.soltura.ponto.lon);
-    if (d < P.espacamentoSolturaM) out.push({ a, d });
+    if (a.anulado || a.destino?.tipo !== 'soltura' || !a.soltura?.ponto || normEsp(espR(a).cientifico) !== n) continue;
+    vistos.add(a.id); if (a.id === exceto) continue;
+    out.push({ cod: a.id, rot: rotulo(a), data: a.destino.data, lat: a.soltura.ponto.lat, lon: a.soltura.ponto.lon, origem: 'este aparelho' });
   }
-  return out.sort((x, y) => x.d - y.d);
+  for (const x of S.cad.solturasEquipe || []) {
+    if (normEsp(x.esp) !== n || vistos.has(x.cod) || x.cod === exceto) continue;
+    vistos.add(x.cod); out.push({ ...x, origem: 'equipe' });
+  }
+  for (const [rot, data, esp, E, N] of SOLTURAS_ETAPA1) {
+    if (normEsp(esp) !== n) continue;
+    const { lat, lon } = Geo.deUTM(22, true, E, N); out.push({ rot, data, lat, lon, origem: 'Etapa 1' });
+  }
+  return out;
+}
+/* Coordenador: junta as solturas consolidadas para mandar à equipe junto com os cadastros */
+function atualizarSolturasEquipe() {
+  S.cad.solturasEquipe = S.animais.filter(a => !a.anulado && a.destino?.tipo === 'soltura' && a.soltura?.ponto)
+    .map(a => ({ cod: a.id, rot: rotulo(a), esp: espR(a).cientifico, data: a.destino.data, lat: +a.soltura.ponto.lat.toFixed(6), lon: +a.soltura.ponto.lon.toFixed(6) }));
+}
+const RUMOS = ['N', 'NE', 'L', 'SE', 'S', 'SO', 'O', 'NO'];
+function rumo(lat1, lon1, lat2, lon2) {
+  const r = Math.PI / 180, y = Math.sin((lon2 - lon1) * r) * Math.cos(lat2 * r);
+  const x = Math.cos(lat1 * r) * Math.sin(lat2 * r) - Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lon2 - lon1) * r);
+  return RUMOS[Math.round(((Math.atan2(y, x) / r + 360) % 360) / 45) % 8];
+}
+const fmtDist = d => d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1).replace('.', ',')} km`;
+const linkMapa = (lat, lon) => `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}`;
+
+/* Mapa simples, sem internet: áreas de soltura, solturas da espécie com o raio mínimo e a posição atual */
+function svgMapaSolturas(lista, pos) {
+  const P = S.cad.parametros, areas = S.cad.areas.filter(a => a.tipo === 'soltura' && a.ativo !== false);
+  const pts = [...lista.map(s => [s.lat, s.lon]), ...areas.flatMap(a => a.poligonos.flat().map(([lo, la]) => [la, lo]))];
+  if (pos) pts.push([pos.lat, pos.lon]);
+  if (!pts.length) return '<p class="suave">Sem solturas nem área de soltura cadastrada para desenhar.</p>';
+  const lat0 = pts.reduce((s, p) => s + p[0], 0) / pts.length, kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110574;
+  const xy = (la, lo) => [lo * kx, -la * ky];
+  const xs = pts.map(p => xy(...p)[0]), ys = pts.map(p => xy(...p)[1]);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const marg = Math.max(P.espacamentoSolturaM * 1.5, (x1 - x0) * 0.08, (y1 - y0) * 0.08, 20);
+  x0 -= marg; x1 += marg; y0 -= marg; y1 += marg;
+  const W = 600, H = 380, k = Math.min(W / (x1 - x0), H / (y1 - y0)), ox = (W - (x1 - x0) * k) / 2, oy = (H - (y1 - y0) * k) / 2;
+  const T = (la, lo) => { const [x, y] = xy(la, lo); return [ox + (x - x0) * k, oy + (y - y0) * k]; };
+  const f = n => n.toFixed(1);
+  let g = '';
+  for (const a of areas) for (const anel of a.poligonos) g += `<polygon points="${anel.map(([lo, la]) => T(la, lo).map(f).join(',')).join(' ')}" fill="#cfe8d6" stroke="#2f6e52" stroke-width="1.5"><title>${esc(a.nome)}</title></polygon>`;
+  const raio = P.espacamentoSolturaM * k;
+  for (const s of lista) { const [x, y] = T(s.lat, s.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="${f(Math.max(raio, 2))}" fill="#b3261e" fill-opacity=".12" stroke="#b3261e" stroke-opacity=".35"/>`; }
+  for (const s of lista) { const [x, y] = T(s.lat, s.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="4" fill="${s.origem === 'Etapa 1' ? '#7a4b00' : '#b3261e'}" stroke="#fff" stroke-width="1"><title>${esc(s.rot)} – ${fmtData(s.data)}</title></circle>`; }
+  if (pos) { const [x, y] = T(pos.lat, pos.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="${f(Math.max((pos.prec || 0) * k, 6))}" fill="#1a73e8" fill-opacity=".15"/><circle cx="${f(x)}" cy="${f(y)}" r="6" fill="#1a73e8" stroke="#fff" stroke-width="2"><title>Você</title></circle>`; }
+  const alvo = (x1 - x0) / 4, nice = [5, 10, 20, 30, 50, 100, 200, 300, 500, 1000, 2000, 5000].reduce((a, b) => Math.abs(b - alvo) < Math.abs(a - alvo) ? b : a);
+  g += `<g transform="translate(14,${H - 16})"><rect x="0" y="-5" width="${f(nice * k)}" height="5" fill="#1d1d1b"/><text x="0" y="-9" font-size="12" fill="#1d1d1b">${fmtDist(nice)}</text></g>`;
+  g += `<g transform="translate(${W - 22},26)"><path d="M0,-14 L7,6 L0,1 L-7,6 Z" fill="#1d1d1b"/><text x="0" y="20" font-size="12" text-anchor="middle" fill="#1d1d1b">N</text></g>`;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#fbfaf6;border:1px solid var(--linha);border-radius:10px">${g}</svg>
+    <p class="suave"><span style="color:#b3261e">●</span> solturas do app · <span style="color:#7a4b00">●</span> Etapa 1 · <span style="color:#b3261e;opacity:.5">◯</span> raio mínimo de ${P.espacamentoSolturaM} m · <span style="color:#1a73e8">●</span> você · <span style="color:#2f6e52">▰</span> área de soltura</p>`;
+}
+/* "Posso soltar aqui?" */
+function avaliarPontoSoltura(lista, pos) {
+  const P = S.cad.parametros, out = [];
+  const areas = S.cad.areas.filter(a => a.tipo === 'soltura' && a.ativo !== false);
+  if (areas.length) {
+    const d = areas.map(a => ({ a, d: Geo.distAteArea(pos.lat, pos.lon, a) })).sort((x, y) => x.d - y.d)[0];
+    out.push(d.d === 0 ? { ok: true, t: `Dentro da área de soltura "${d.a.nome}".` } : { ok: d.d <= P.tolSolturaM, t: `Fora da área de soltura: ${fmtDist(d.d)} de "${d.a.nome}".` });
+  }
+  const prox = lista.map(s => ({ s, d: Geo.distM(pos.lat, pos.lon, s.lat, s.lon) })).sort((a, b) => a.d - b.d);
+  const perto = prox.filter(p => p.d < P.espacamentoSolturaM);
+  if (!prox.length) out.push({ ok: true, t: 'Nenhuma soltura anterior desta espécie.' });
+  else if (perto.length) out.push({ ok: false, t: `${perto.length} soltura(s) da espécie a menos de ${P.espacamentoSolturaM} m: ${perto.slice(0, 5).map(p => `${p.s.rot} (${fmtDist(p.d)})`).join(', ')}.` });
+  else out.push({ ok: true, t: `Soltura mais próxima da espécie: ${prox[0].s.rot}, a ${fmtDist(prox[0].d)} (mínimo ${P.espacamentoSolturaM} m).` });
+  if (pos.prec && pos.prec > P.precisaoGpsM) out.push({ ok: false, t: `GPS impreciso (±${Math.round(pos.prec)} m): espere melhorar antes de decidir.` });
+  return out;
+}
+
+function solturasProximas(r) {
+  const P = S.cad.parametros, p = r.soltura?.ponto; if (!p) return [];
+  return solturasDaEspecie(espR(r).cientifico, r.id).map(s => ({ s, d: Geo.distM(p.lat, p.lon, s.lat, s.lon) })).filter(x => x.d < P.espacamentoSolturaM).sort((x, y) => x.d - y.d);
 }
 
 /* Diferenças entre duas versões do registro (para o histórico) */
 const ROTULOS = {
   dataCaptura: 'Data da captura', horaCaptura: 'Hora da captura', coletorId: 'Coletor', frenteId: 'Frente de supressão',
   'captura.lat': 'Latitude captura', 'captura.lon': 'Longitude captura', metodo: 'Metodologia', fitofisionomia: 'Fitofisionomia',
-  especieId: 'Espécie', condicao: 'Condição', sexo: 'Sexo', faixaEtaria: 'Faixa etária', pesoG: 'Peso (g)', comprimentoMm: 'Comprimento (mm)',
+  especieId: 'Espécie', condicao: 'Condição', sexo: 'Sexo', faixaEtaria: 'Faixa etária', 'biometria.realizada': 'Biometria realizada', 'biometria.justificativa': 'Justificativa sem biometria', 'biometria.obs': 'Obs. biometria',
   'marcacao.tipo': 'Marcação', 'marcacao.numero': 'Nº da marcação', obs: 'Observações', 'destino.tipo': 'Destino', 'destino.data': 'Data do destino',
   'soltura.areaId': 'Área de soltura', 'soltura.ponto.lat': 'Latitude soltura', 'soltura.ponto.lon': 'Longitude soltura', 'soltura.responsavelId': 'Responsável soltura',
   'obito.causa': 'Causa do óbito', 'eutanasia.metodo': 'Método eutanásia', 'eutanasia.motivo': 'Motivo eutanásia', 'eutanasia.responsavelId': 'Responsável eutanásia',
@@ -501,7 +611,7 @@ function diferencas(antes, depois) {
     if (String(va) === String(vd)) continue;
     // "preenchido" = correção de um dado que já existia (exige motivo). Dar destino a um animal em aberto ou incluir fotos não é correção.
     const preenchido = String(va) !== '' && va !== false && c !== 'fotos' && !(c === 'destino.tipo' && ['aberto', 'atendimento'].includes(va));
-    out.push({ campo: c, rotulo: ROTULOS[c] || c, de: va, para: vd, preenchido });
+    out.push({ campo: c, rotulo: ROTULOS[c] || (c.startsWith('biometria.valores.') ? 'Biometria – ' + c.slice(18) : c), de: va, para: vd, preenchido });
   }
   return out;
 }
@@ -513,7 +623,7 @@ function linhasPlanilha(lista) {
   const P = S.cad.parametros;
   const cab = ['Nº de campo', 'Código individual', 'Data', 'Hora', 'Grupo', 'Espécie', 'Nome popular', 'Coletor', 'Frente de supressão',
     'Lat captura', 'Lon captura', 'UTM zona captura', 'UTM E captura', 'UTM N captura', 'Precisão GPS captura (m)',
-    'Campanha/fase', 'Método', 'Metodologia', 'Fitofisionomia', 'Condição', 'Sexo', 'Faixa etária', 'Peso (g)', 'Comprimento (mm)',
+    'Campanha/fase', 'Método', 'Metodologia', 'Fitofisionomia', 'Condição', 'Sexo', 'Faixa etária', 'Biometria realizada', ...todasMedidas(), 'Justificativa sem biometria',
     'Marcação', 'Nº marcação', 'Destino', 'Data destino', 'Área de soltura', 'Lat soltura', 'Lon soltura',
     'UTM E soltura', 'UTM N soltura', 'Responsável soltura', 'Causa óbito', 'Eutanásia – método', 'Eutanásia – motivo', 'Eutanásia – responsável',
     'Tombo', 'Instituição coleção', 'Encaminhado para', 'Status nacional', 'Status estadual (PR)', 'IUCN', 'Sazonalidade',
@@ -529,7 +639,8 @@ function linhasPlanilha(lista) {
     rows.push([
       r.numCampo ? `ID ${padID(r.numCampo)}` : '', r.id, fmtData(r.dataCaptura), r.horaCaptura, e.grupo, e.cientifico, e.popular, nomeP(r.coletorId, R.coletor), nomeA(r.frenteId, R.frente),
       num(c.lat?.toFixed(6)), num(c.lon?.toFixed(6)), uc.zona ? uc.zona + uc.letra : '', uc.E, uc.N, num(c.prec ? Math.round(c.prec) : ''),
-      r.campanha, r.metodoTipo, r.metodo, r.fitofisionomia, r.condicao, r.sexo, r.faixaEtaria, num(r.pesoG), num(r.comprimentoMm),
+      r.campanha, r.metodoTipo, r.metodo, r.fitofisionomia, r.condicao, r.sexo, r.faixaEtaria, r.biometria?.realizada || '', ...todasMedidas().map(m => { const v = r.biometria?.valores?.[m]; return v === undefined ? '' : (isFinite(v) && v !== '' ? num(v) : v); }),
+      r.biometria?.realizada === 'Não' ? [r.biometria.justificativa, r.biometria.obs].filter(Boolean).join(' – ') : '',
       r.marcacao.tipo, r.marcacao.numero, DESTINOS[r.destino.tipo], fmtData(r.destino.data),
       sol ? nomeA(r.soltura.areaId, R.areaSoltura) : '', sol ? num(sp.lat?.toFixed(6)) : '', sol ? num(sp.lon?.toFixed(6)) : '',
       sol ? us.E : '', sol ? us.N : '', sol ? nomeP(r.soltura.responsavelId, R.respSoltura) : '',
@@ -731,7 +842,7 @@ async function rotear() {
   saidaPendente = null; S.vez = (S.vez || 0) + 1;
   $$('nav.barra a').forEach(a => a.classList.toggle('at', a.dataset.r === r || (r === 'animal' && a.dataset.r === 'lista')));
   atualizarCabecalho(); window.scrollTo(0, 0);
-  const telas = { inicio: telaInicio, novo: () => telaAnimal(null), animal: () => telaAnimal(decodeURIComponent(arg)), lista: telaLista, sync: telaSync, config: () => telaConfig(arg) };
+  const telas = { inicio: telaInicio, novo: () => telaAnimal(null), animal: () => telaAnimal(decodeURIComponent(arg)), lista: telaLista, solturas: () => telaSolturas(arg ? decodeURIComponent(arg) : ''), sync: telaSync, config: () => telaConfig(arg) };
   await (telas[r] || telaInicio)();
 }
 window.addEventListener('hashchange', rotear);
@@ -780,7 +891,7 @@ async function telaInicio() {
     <a class="btn pri" href="#novo">＋ Nova captura<small>próximo: ${esc(proximoCodigo(hojeISO()) || '—')}</small></a>
     <a class="btn" href="#lista">☰ Animais<small>${S.animais.filter(a => !a.anulado).length} registros</small></a>
     <a class="btn" href="#sync">⇅ Enviar<small>${naoEnv.length} pendente(s)</small></a>
-    <a class="btn" href="#config/dados">⤓ Planilha<small>exportar</small></a>
+    <a class="btn" href="#solturas">🗺 Solturas<small>por espécie</small></a>
   </div>`;
   h += `<div class="cartao" style="margin-top:12px"><h2>Animais sem destino final (${pend.length})</h2>`;
   h += pend.length ? pend.map(a => itemAnimal(a, `${diasEntre(a.dataCaptura, hojeISO())} dia(s)`)).join('') : '<p class="suave">Nenhuma pendência.</p>';
@@ -796,6 +907,35 @@ function itemAnimal(a, extra = '') {
   return `<div class="item" data-id="${esc(a.id)}"><div><b>${esc(rotuloCompleto(a))}</b> · <i>${esc(e?.cientifico || '?')}</i><br><span class="suave">${esc(e?.popular || '')} · ${fmtData(a.dataCaptura)} ${extra ? '· ' + esc(extra) : ''}</span></div>${t}</div>`;
 }
 function ligarItens() { $$('.item[data-id]').forEach(i => i.onclick = () => location.hash = '#animal/' + encodeURIComponent(i.dataset.id)); }
+
+/* =========================================================
+   Solturas por espécie (consulta em campo, sem internet)
+   ========================================================= */
+let espSolturas = '';
+async function telaSolturas(arg) {
+  $('#titulo').textContent = 'Solturas por espécie';
+  if (arg) espSolturas = arg;
+  const el = $('#tela');
+  el.innerHTML = `<div class="cartao"><h2>Espécie</h2><div id="sEsp"></div></div>
+    <div class="cartao"><h2>Onde estou?</h2><p class="suave">Leia o GPS no ponto onde pretende soltar: o app diz se está dentro da área de soltura e se há solturas da mesma espécie perto demais.</p><div id="sPos"></div></div>
+    <div id="sRes"></div>
+    <p class="suave">${S.cad.solturasEquipe ? `Solturas da equipe atualizadas pelo coordenador em ${fmtDataHora(S.cad.atualizadoEm)} (cadastros v${S.cad.versao}).` : 'Este aparelho ainda não recebeu a lista de solturas da equipe: aparecem só as da Etapa 1 e as lançadas aqui.'}</p>`;
+  let pos = null;
+  const desenhar = () => {
+    const box = $('#sRes'), e = especie(espSolturas);
+    if (!e) { box.innerHTML = ''; return; }
+    const lista = solturasDaEspecie(e.cientifico);
+    if (pos) for (const s of lista) { s.d = Geo.distM(pos.lat, pos.lon, s.lat, s.lon); s.rumo = rumo(pos.lat, pos.lon, s.lat, s.lon); }
+    lista.sort((a, b) => pos ? a.d - b.d : (b.data || '').localeCompare(a.data || ''));
+    box.innerHTML = `${pos ? `<div class="cartao"><h2>Posso soltar aqui?</h2>${avaliarPontoSoltura(lista, pos).map(v => `<div class="msg ${v.ok ? 'ok' : 'erro'}">${v.ok ? '✔' : '✖'} ${esc(v.t)}</div>`).join('')}</div>` : ''}
+      <div class="cartao"><h2>${lista.length} soltura(s) de <i>${esc(e.cientifico)}</i></h2>${svgMapaSolturas(lista, pos)}
+      ${lista.map(s => `<div class="item" style="cursor:default"><div><b>${esc(s.rot)}</b> · ${fmtData(s.data)}<br><span class="suave">${esc(s.origem)}${pos ? ` · ${fmtDist(s.d)} para ${s.rumo}` : ''}</span></div><a class="etq" href="${linkMapa(s.lat, s.lon)}" target="_blank" rel="noopener">abrir no mapa</a></div>`).join('') || '<p class="suave">Nenhuma soltura registrada desta espécie.</p>'}
+      <p class="suave">"Abrir no mapa" usa o Google Maps. Sem sinal, funciona se a região tiver sido baixada antes no Google Maps (Mapas off-line).</p></div>`;
+  };
+  widgetEspecie($('#sEsp'), espSolturas, v => { espSolturas = v; desenhar(); });
+  widgetPonto($('#sPos'), null, p => { pos = p; desenhar(); });
+  desenhar();
+}
 
 /* =========================================================
    Lista de animais
@@ -931,6 +1071,7 @@ async function telaAnimal(id) {
   }
   const r = original ? clone(original) : novoRegistro();
   r.atendimento ??= { dataEntrada: '' };
+  r.biometria ??= { realizada: '', valores: {}, justificativa: '', obs: '' }; r.biometria.valores ??= {};
   const fotosNovas = [];
   $('#titulo').textContent = original ? rotulo(original) : 'Nova captura';
   const C = S.cad, hoje = hojeISO();
@@ -959,7 +1100,10 @@ async function telaAnimal(id) {
     ${L('Espécie', true)}<div id="wEsp"></div>
     ${sel('condicao', 'Condição na captura', C.listas.condicoes)}
     <div class="linha"><div>${sel('sexo', 'Sexo', ['Macho', 'Fêmea', 'Indeterminado', 'Não avaliado'])}</div><div>${sel('faixaEtaria', 'Faixa etária', ['Adulto', 'Jovem', 'Filhote', 'Ovo', 'Não avaliado'])}</div></div>
-    <div class="linha"><div>${campo('pesoG', 'Peso (g)', 'number', false, 'inputmode="decimal" step="any" min="0"')}</div><div>${campo('comprimentoMm', 'Comprimento (mm)', 'number', false, 'inputmode="decimal" step="any" min="0"')}</div></div>
+    <h3>Biometria</h3>
+    ${sel('biometria.realizada', 'Biometria realizada?', ['Sim', 'Não'])}
+    <div id="bioSim"></div>
+    <div id="bioNao">${sel('biometria.justificativa', 'Por que não foi feita?', C.listas.justificativasBiometria || [])}${L('Detalhe (obrigatório se "Outra")')}<input data-k="biometria.obs" value="${esc(r.biometria.obs || '')}"></div>
     <div class="linha"><div>${sel('marcacao.tipo', 'Marcação', C.listas.marcacoes)}</div><div>${campo('marcacao.numero', 'Nº / código', 'text', false)}</div></div>
     ${L('Fotos')}<div class="gps"><label class="btn" style="margin:0">📷 Câmera<input id="fCam" type="file" accept="image/*" capture="environment" class="oculto"></label><label class="btn" style="margin:0">🖼 Galeria<input id="fGal" type="file" accept="image/*" multiple class="oculto"></label></div>
     <div class="fotos" id="fotos"></div>
@@ -997,13 +1141,27 @@ async function telaAnimal(id) {
   // widgets
   const wCap = widgetPonto($('#wCap'), r.captura, p => r.captura = p);
   const wSol = widgetPonto($('#wSol'), r.soltura.ponto, p => { r.soltura.ponto = p; mostrarProximas(); });
-  widgetEspecie($('#wEsp'), r.especieId, v => { r.especieId = v; mostrarProximas(); });
+  widgetEspecie($('#wEsp'), r.especieId, v => { guardarBio(); r.especieId = v; desenharBio(); mostrarProximas(); });
+  // biometria: campos conforme o grupo da espécie
+  function guardarBio() { for (const i of $$('[data-bio]')) { if (i.value !== '') r.biometria.valores[i.dataset.bio] = i.dataset.sn ? i.value : Number(i.value); else delete r.biometria.valores[i.dataset.bio]; } }
+  function desenharBio() {
+    const box = $('#bioSim'), g = espR(r).grupo, meds = medidasDoGrupo(g);
+    box.innerHTML = !r.especieId ? '<p class="suave">Escolha a espécie para ver as medidas do grupo.</p>' : !meds.length ? `<p class="msg aviso">Sem medidas cadastradas para ${esc(g || 'este grupo')}.</p>` :
+      `<p class="suave">${esc(g)} · medidas com * são obrigatórias</p><div class="grade" style="grid-template-columns:1fr 1fr;gap:0 10px">${meds.map(m => {
+        const v = r.biometria.valores[m.nome] ?? '';
+        return `<div>${L(esc(m.nome), m.obrig)}${m.sn ? `<select data-bio="${esc(m.nome)}" data-sn="1">${opcoes(['Sim', 'Não'], v)}</select>` : `<input data-bio="${esc(m.nome)}" type="number" inputmode="decimal" step="any" min="0" value="${esc(v)}">`}</div>`;
+      }).join('')}</div>`;
+  }
+  const atualizarBio = () => { const v = $('[data-k="biometria.realizada"]').value; $('#bioSim').classList.toggle('oculto', v !== 'Sim'); $('#bioNao').classList.toggle('oculto', v !== 'Não'); };
+  $('[data-k="biometria.realizada"]').addEventListener('change', atualizarBio);
+  desenharBio(); atualizarBio();
   function mostrarProximas() {
     const box = $('#proxSol'); if (!box) return;
-    if (!r.soltura.ponto || !r.especieId) { box.innerHTML = ''; return; }
+    if (!r.especieId) { box.innerHTML = ''; return; }
     const lerDoForm = lerForm(); const prox = solturasProximas(lerDoForm);
-    const todas = S.animais.filter(a => a.id !== r.id && !a.anulado && a.especieId === r.especieId && a.destino.tipo === 'soltura' && a.soltura.ponto).length;
-    box.innerHTML = prox.length ? `<div class="msg aviso">A menos de ${C.parametros.espacamentoSolturaM} m: ${prox.map(p => `${rotulo(p.a)} (${Math.round(p.d)} m)`).join(', ')}</div>` : `<p class="suave">${todas} soltura(s) anterior(es) desta espécie; nenhuma a menos de ${C.parametros.espacamentoSolturaM} m.</p>`;
+    const todas = solturasDaEspecie(espR(lerDoForm).cientifico, r.id).length;
+    box.innerHTML = `<button type="button" class="btn bloco" id="btMapaSol">🗺 Mapa das solturas desta espécie (${todas})</button>` + (!r.soltura.ponto ? '' : prox.length ? `<div class="msg aviso">A menos de ${C.parametros.espacamentoSolturaM} m: ${prox.map(p => `${esc(p.s.rot)} (${Math.round(p.d)} m)`).join(', ')}</div>` : `<p class="suave">${todas} soltura(s) anterior(es) desta espécie; nenhuma a menos de ${C.parametros.espacamentoSolturaM} m.</p>`);
+    $('#btMapaSol').onclick = () => { const x = lerForm(), l = solturasDaEspecie(espR(x).cientifico, x.id); dialogo(`<h3><i>${esc(espR(x).cientifico)}</i></h3>${svgMapaSolturas(l, x.soltura.ponto)}${x.soltura.ponto ? avaliarPontoSoltura(l, x.soltura.ponto).map(v => `<div class="msg ${v.ok ? 'ok' : 'aviso'}">${v.ok ? '✔' : '✖'} ${esc(v.t)}</div>`).join('') : ''}`); };
   }
   // mostrar/ocultar blocos do destino
   const atualizarDestino = () => {
@@ -1037,10 +1195,13 @@ async function telaAnimal(id) {
       gravarCaminho(x, i.dataset.k, v);
     });
     if (x.marcacao.tipo === 'Sem marcação') x.marcacao.numero = '';
+    x.biometria.valores = {};
+    if (x.biometria.realizada === 'Sim') { for (const i of $$('[data-bio]')) if (i.value !== '') x.biometria.valores[i.dataset.bio] = i.dataset.sn ? i.value : Number(i.value); x.biometria.justificativa = ''; x.biometria.obs = ''; }
     if (!x.colecao.destinado) x.colecao = { destinado: false, tombo: '', instituicao: '', dataEntrega: '' };
     return x;
   }
   const inicial = JSON.stringify(lerForm());
+  mostrarProximas();
   saidaPendente = async () => (JSON.stringify(lerForm()) === inicial && !fotosNovas.length) ? true : confirmar('Há dados não salvos neste formulário. Sair mesmo assim?', 'Sair sem salvar');
   saidaPendente.hash = location.hash;
 
@@ -1254,7 +1415,7 @@ async function cfgAreas(el) {
 
 async function cfgListas(el) {
   const c = S.cad, P = c.parametros, ro = ehCoordTec() ? '' : 'disabled';
-  const nomes = { campanhas: 'Campanhas / fases (coluna "Número da campanha")', metodologias: 'Metodologias empregadas', fitofisionomias: 'Fitofisionomias', condicoes: 'Condições na captura', marcacoes: 'Tipos de marcação', instituicoes: 'Instituições de coleção', metodosEutanasia: 'Métodos de eutanásia (vazio = texto livre)' };
+  const nomes = { campanhas: 'Campanhas / fases (coluna "Número da campanha")', metodologias: 'Metodologias empregadas', fitofisionomias: 'Fitofisionomias', condicoes: 'Condições na captura', marcacoes: 'Tipos de marcação', instituicoes: 'Instituições de coleção', justificativasBiometria: 'Justificativas para biometria não realizada', metodosEutanasia: 'Métodos de eutanásia (vazio = texto livre)' };
   el.innerHTML = avisoSoCoord() + `<div class="cartao"><h2>Limites dos avisos</h2>
     <div class="linha"><div>${L('Tolerância fora da frente de supressão (m)')}<input id="tC" type="number" value="${P.tolCapturaM}" ${ro}></div><div>${L('Tolerância fora da área de soltura (m)')}<input id="tS" type="number" value="${P.tolSolturaM}" ${ro}></div></div>
     <div class="linha"><div>${L('Espaçamento mínimo entre solturas da mesma espécie (m)')}<input id="tE" type="number" value="${P.espacamentoSolturaM}" ${ro}></div><div>${L('Precisão de GPS aceitável (m)')}<input id="tG" type="number" value="${P.precisaoGpsM}" ${ro}></div></div>
@@ -1266,6 +1427,9 @@ async function cfgListas(el) {
     <h3>Sazonalidade por mês (Seca/Úmida)</h3><div class="grade" style="grid-template-columns:repeat(3,1fr)">${[...Array(12)].map((_, i) => `<div><label>${['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'][i]}</label><select data-saz="${i + 1}" ${ro}>${opcoes(['Seca', 'Úmida'], P.sazonalidade?.[i + 1] || '', '—')}</select></div>`).join('')}</div></div>
   <div class="cartao"><h2>Listas de escolha</h2><p class="suave">Um item por linha. Itens já usados em registros não devem ser renomeados: crie um novo e deixe o antigo.</p>
     ${Object.entries(nomes).map(([k, t]) => `${L(t)}<textarea data-lista="${k}" rows="5" ${ro}>${esc((c.listas[k] || []).join('\n'))}</textarea>`).join('')}
+    <h3>Medidas da biometria por grupo</h3>
+    <p class="suave">Uma medida por linha, com a unidade entre parênteses. Termine com * as obrigatórias. Use "(s/n)" para respostas Sim/Não.</p>
+    ${GRUPOS.map(g => `${L(g)}<textarea data-med="${esc(g)}" rows="4" ${ro}>${esc((c.listas.medidas?.[g] || []).join('\n'))}</textarea>`).join('')}
     ${ehCoordTec() ? '<button class="btn pri bloco" id="lS">Salvar listas e limites</button>' : ''}</div>`;
   $('#lS') && ($('#lS').onclick = async () => {
     const n = id => Math.max(0, Number($(id).value) || 0);
@@ -1273,6 +1437,7 @@ async function cfgListas(el) {
       empreendimento: $('#iE').value.trim(), faseLicenciamento: $('#iF').value.trim(), tipoEstudo: $('#iT').value.trim(), bacia: $('#iB').value.trim(), municipio: $('#iM').value.trim(), proximoNumCampo: n('#iN') || P.proximoNumCampo });
     $$('[data-saz]').forEach(i => P.sazonalidade[i.dataset.saz] = i.value.trim());
     $$('[data-lista]').forEach(t => c.listas[t.dataset.lista] = [...new Set(t.value.split('\n').map(s => s.trim()).filter(Boolean))]);
+    c.listas.medidas ??= {}; $$('[data-med]').forEach(t => c.listas.medidas[t.dataset.med] = [...new Set(t.value.split('\n').map(s => s.trim()).filter(Boolean))]);
     if (!c.listas.marcacoes.includes('Sem marcação')) c.listas.marcacoes.unshift('Sem marcação');
     if (!c.listas.condicoes.includes('Não avaliado')) c.listas.condicoes.push('Não avaliado');
     await salvarCad(); toast('Salvo.');
@@ -1319,7 +1484,7 @@ async function cfgDados(el) {
     for (const f of ev.target.files) { try { const r = await importarPacote(JSON.parse(await f.text())); for (const k of ['novos', 'conflitos', 'registros']) tot[k] += r[k]; tot.cadNovo = Math.max(tot.cadNovo, r.cadNovo); } catch (e) { toast(`${f.name}: ${e.message}`, 5000); } }
     dialogo(`<p>${tot.novos} lançamento(s) novo(s) em ${tot.registros} registro(s).${tot.conflitos ? `<br><b style="color:var(--erro)">${tot.conflitos} conflito(s) de numeração</b> – veja na tela inicial.` : ''}${tot.cadNovo ? `<br><b>Os pacotes usam cadastros mais novos (v${tot.cadNovo}) que os deste aparelho (v${S.cad.versao}).</b> Atualize os cadastros.` : ''}</p>`);
   };
-  $('#dCe').onclick = () => baixar(`cadastros_v${S.cad.versao}.json`, JSON.stringify(S.cad, null, 1), 'application/json');
+  $('#dCe').onclick = async () => { if (ehCoordTec()) { atualizarSolturasEquipe(); await salvarCad(); } baixar(`cadastros_v${S.cad.versao}.json`, JSON.stringify(S.cad, null, 1), 'application/json'); };
   $('#dCi').onchange = async ev => {
     const f = ev.target.files[0]; if (!f) return;
     try { const c = JSON.parse(await f.text()); if (!c.equipe || !c.especies || !c.listas) throw new Error('arquivo não é de cadastros'); if (!(await confirmar(`Substituir os cadastros deste celular pela versão ${c.versao} (${fmtDataHora(c.atualizadoEm)})?`))) return; S.cad = c; await DB.put('kv', c, 'cadastros'); toast('Cadastros importados.'); telaConfig(); }
@@ -1458,6 +1623,7 @@ const Sync = {
   },
   async publicarCadastros() {
     await this.pasta();
+    atualizarSolturasEquipe(); await salvarCad();
     await this.subir('cadastros.json', JSON.stringify(S.cad), 'application/json');
     await this.subir(`cadastros_historico/cadastros_v${S.cad.versao}.json`, JSON.stringify(S.cad), 'application/json');
   },
