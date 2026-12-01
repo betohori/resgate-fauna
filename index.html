@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Resgate de Fauna</title>
+<meta name="theme-color" content="#1f4d3a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Resgate">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<style>
+:root{
+  --verde:#1f4d3a; --verde2:#2f6e52; --fundo:#f4f2ec; --cartao:#fff; --texto:#1d1d1b; --suave:#6b6a64;
+  --linha:#d9d5ca; --erro:#b3261e; --erro-f:#fbe9e7; --aviso:#8a5a00; --aviso-f:#fff4d6; --ok:#1e6b3a; --ok-f:#e3f3e8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--fundo);color:var(--texto);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+header{position:sticky;top:0;z-index:5;background:var(--verde);color:#fff;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:17px;margin:0;flex:1;font-weight:600}
+header button{background:transparent;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:8px;padding:6px 10px;font-size:14px}
+#estado{font-size:12px;opacity:.9;text-align:right;line-height:1.2}
+main{padding:12px 12px calc(env(safe-area-inset-bottom) + 90px);max-width:760px;margin:0 auto}
+.cartao{background:var(--cartao);border:1px solid var(--linha);border-radius:12px;padding:14px;margin-bottom:12px}
+.cartao h2{font-size:16px;margin:0 0 10px;color:var(--verde)}
+.cartao h3{font-size:15px;margin:14px 0 8px}
+label{display:block;font-size:14px;font-weight:600;margin:10px 0 4px}
+label .ob{color:var(--erro)}
+input,select,textarea{width:100%;font:inherit;padding:11px 10px;border:1px solid #bdb8aa;border-radius:8px;background:#fff;color:var(--texto);min-height:46px}
+textarea{min-height:70px}
+input:focus,select:focus,textarea:focus{outline:3px solid #9cc7b1;border-color:var(--verde2)}
+.linha{display:flex;gap:8px}.linha>*{flex:1;min-width:0}
+.btn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;font:inherit;font-weight:600;border-radius:10px;border:1px solid var(--verde);background:#fff;color:var(--verde);padding:12px 14px;min-height:48px;cursor:pointer}
+.btn.pri{background:var(--verde);color:#fff}
+.btn.perigo{border-color:var(--erro);color:var(--erro)}
+.btn.bloco{display:flex;width:100%;margin-top:10px}
+.btn:disabled{opacity:.45}
+.grade{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grade .btn{min-height:74px;flex-direction:column;font-size:15px}
+.grade .btn small{font-weight:400;font-size:12px}
+.msg{border-radius:10px;padding:10px 12px;margin:8px 0;font-size:14px}
+.msg.erro{background:var(--erro-f);color:var(--erro);border:1px solid #f2b8b5}
+.msg.aviso{background:var(--aviso-f);color:var(--aviso);border:1px solid #f0d58c}
+.msg.ok{background:var(--ok-f);color:var(--ok);border:1px solid #a9d8b8}
+.msg.info{background:#eef3f8;color:#24425e;border:1px solid #c6d6e6}
+.suave{color:var(--suave);font-size:13px}
+.item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 4px;border-bottom:1px solid var(--linha);cursor:pointer}
+.item:last-child{border-bottom:0}
+.item b{font-size:15px}
+.etq{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;background:#ece9e0;color:#444;white-space:nowrap}
+.etq.aberto{background:var(--aviso-f);color:var(--aviso)}
+.etq.fim{background:var(--ok-f);color:var(--ok)}
+.etq.anulado{background:#eee;color:#888;text-decoration:line-through}
+.etq.conf{background:var(--erro-f);color:var(--erro)}
+.gps{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.gps .val{font-family:ui-monospace,Menlo,monospace;font-size:14px}
+.fotos{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.fotos img{width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid var(--linha)}
+.abas{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px}
+.abas button{flex:none;border:1px solid var(--linha);background:#fff;border-radius:99px;padding:8px 12px;font:inherit;font-size:14px}
+.abas button.at{background:var(--verde);color:#fff;border-color:var(--verde)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{border-bottom:1px solid var(--linha);padding:6px 4px;text-align:left;vertical-align:top}
+dialog{border:0;border-radius:14px;padding:0;width:min(560px,94vw);max-height:88vh}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog .corpo{padding:16px;overflow:auto;max-height:70vh}
+dialog .pe{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--linha);background:#faf9f5}
+dialog .pe .btn{flex:1}
+.hist{font-size:13px;border-left:3px solid var(--linha);padding-left:10px;margin:8px 0}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 18px);transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;display:none;z-index:20;max-width:90vw}
+nav.barra{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--linha);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:6}
+nav.barra a{flex:1;text-align:center;padding:9px 2px 8px;color:var(--suave);text-decoration:none;font-size:12px;font-weight:600}
+nav.barra a.at{color:var(--verde)}
+nav.barra a span{display:block;font-size:20px;line-height:1.1}
+.oculto{display:none!important}
+.chk{display:flex;align-items:center;gap:8px;font-weight:400}
+.chk input{width:22px;height:22px;min-height:0}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titulo">Resgate de Fauna</h1>
+  <div id="estado"></div>
+</header>
+<main id="tela"></main>
+<nav class="barra">
+  <a href="#inicio" data-r="inicio"><span>⌂</span>Início</a>
+  <a href="#novo" data-r="novo"><span>＋</span>Captura</a>
+  <a href="#lista" data-r="lista"><span>☰</span>Animais</a>
+  <a href="#sync" data-r="sync"><span>⇅</span>Envio</a>
+  <a href="#config" data-r="config"><span>⚙</span>Ajustes</a>
+</nav>
+<dialog id="dlg"><div class="corpo" id="dlgCorpo"></div><div class="pe" id="dlgPe"></div></dialog>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

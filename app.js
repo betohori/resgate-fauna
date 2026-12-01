@@ -1,0 +1,1551 @@
+'use strict';
+/* Resgate de Fauna – protótipo Etapa 1
+   Lançamento offline no celular, registro único por animal, validação na hora,
+   histórico de alterações e envio confirmado ao OneDrive. */
+
+const VERSAO_APP = '0.2.0';
+
+/* =========================================================
+   Utilidades
+   ========================================================= */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hojeISO = () => dataLocalISO(new Date());
+function dataLocalISO(d) { const z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`; }
+function horaLocal(d = new Date()) { const z = n => String(n).padStart(2, '0'); return `${z(d.getHours())}:${z(d.getMinutes())}`; }
+const fmtData = iso => iso ? iso.split('-').reverse().join('/') : '';
+const fmtDataHora = iso => { if (!iso) return ''; const d = new Date(iso); return `${fmtData(dataLocalISO(d))} ${horaLocal(d)}`; };
+const uidAleatorio = (n = 6) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
+const diasEntre = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 86400000);
+const clone = o => JSON.parse(JSON.stringify(o));
+
+function toast(t, ms = 2600) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast._t); toast._t = setTimeout(() => el.style.display = 'none', ms); }
+
+/* =========================================================
+   Banco de dados local (IndexedDB)
+   ========================================================= */
+const DB = {
+  db: null,
+  abrir() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('resgate-fauna', 1);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        db.createObjectStore('kv');
+        const ev = db.createObjectStore('eventos', { keyPath: 'uid' });
+        ev.createIndex('rid', 'rid'); ev.createIndex('dia', 'dia');
+        db.createObjectStore('animais', { keyPath: 'id' });
+        const f = db.createObjectStore('fotos', { keyPath: 'uid' });
+        f.createIndex('rid', 'rid');
+      };
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  tx(stores, modo, fn) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(stores, modo);
+      let out; const p = fn(t); if (p && p.then) p.then(v => out = v);
+      t.oncomplete = () => res(out);
+      t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('Transação abortada'));
+    });
+  },
+  req: r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }),
+  async get(store, key) { return this.tx([store], 'readonly', t => this.req(t.objectStore(store).get(key))); },
+  async all(store) { return this.tx([store], 'readonly', t => this.req(t.objectStore(store).getAll())); },
+  async put(store, val, key) { return this.tx([store], 'readwrite', t => { key === undefined ? t.objectStore(store).put(val) : t.objectStore(store).put(val, key); }); },
+  async byIndex(store, idx, val) { return this.tx([store], 'readonly', t => this.req(t.objectStore(store).index(idx).getAll(val))); },
+};
+
+/* =========================================================
+   Geografia: UTM, distância, ponto em polígono, KML/KMZ
+   ========================================================= */
+const Geo = {
+  // WGS84 / SIRGAS2000 (diferença desprezível para este uso)
+  paraUTM(lat, lon) {
+    const a = 6378137, f = 1 / 298.257223563, k0 = 0.9996, e2 = f * (2 - f), ep2 = e2 / (1 - e2);
+    const zona = Math.floor((lon + 180) / 6) + 1, lon0 = ((zona - 1) * 6 - 180 + 3) * Math.PI / 180;
+    const φ = lat * Math.PI / 180, λ = lon * Math.PI / 180;
+    const N = a / Math.sqrt(1 - e2 * Math.sin(φ) ** 2), T = Math.tan(φ) ** 2, C = ep2 * Math.cos(φ) ** 2, A = Math.cos(φ) * (λ - lon0);
+    const M = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * φ - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * φ) + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * φ) - (35 * e2 ** 3 / 3072) * Math.sin(6 * φ));
+    let E = k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * A ** 5 / 120) + 500000;
+    let Nn = k0 * (M + N * Math.tan(φ) * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A ** 6 / 720));
+    if (lat < 0) Nn += 10000000;
+    const letras = 'CDEFGHJKLMNPQRSTUVWXX'; const letra = letras[Math.floor((lat + 80) / 8)] || '';
+    return { zona, letra, E: Math.round(E), N: Math.round(Nn) };
+  },
+  deUTM(zona, sul, E, N) {
+    const a = 6378137, f = 1 / 298.257223563, k0 = 0.9996, e2 = f * (2 - f), ep2 = e2 / (1 - e2);
+    const e1 = (1 - Math.sqrt(1 - e2)) / (1 + Math.sqrt(1 - e2));
+    const x = E - 500000, y = sul ? N - 10000000 : N;
+    const M = y / k0, mu = M / (a * (1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256));
+    const φ1 = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu) + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu) + (151 * e1 ** 3 / 96) * Math.sin(6 * mu) + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+    const N1 = a / Math.sqrt(1 - e2 * Math.sin(φ1) ** 2), T1 = Math.tan(φ1) ** 2, C1 = ep2 * Math.cos(φ1) ** 2;
+    const R1 = a * (1 - e2) / (1 - e2 * Math.sin(φ1) ** 2) ** 1.5, D = x / (N1 * k0);
+    const lat = φ1 - (N1 * Math.tan(φ1) / R1) * (D * D / 2 - (5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * ep2) * D ** 4 / 24 + (61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * ep2 - 3 * C1 * C1) * D ** 6 / 720);
+    const lon0 = ((zona - 1) * 6 - 180 + 3) * Math.PI / 180;
+    const lon = lon0 + (D - (1 + 2 * T1 + C1) * D ** 3 / 6 + (5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * ep2 + 24 * T1 * T1) * D ** 5 / 120) / Math.cos(φ1);
+    return { lat: lat * 180 / Math.PI, lon: lon * 180 / Math.PI };
+  },
+  distM(lat1, lon1, lat2, lon2) {
+    const R = 6371008.8, r = Math.PI / 180;
+    const dφ = (lat2 - lat1) * r, dλ = (lon2 - lon1) * r;
+    const h = Math.sin(dφ / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dλ / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  },
+  dentroAnel(lat, lon, anel) { // anel: [[lon,lat],...]
+    let dentro = false;
+    for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) {
+      const [xi, yi] = anel[i], [xj, yj] = anel[j];
+      if (((yi > lat) !== (yj > lat)) && (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi)) dentro = !dentro;
+    }
+    return dentro;
+  },
+  // distância em metros do ponto até a área (0 se estiver dentro)
+  distAteArea(lat, lon, area) {
+    if (!area || !area.poligonos || !area.poligonos.length) return null;
+    if (area.poligonos.some(p => Geo.dentroAnel(lat, lon, p))) return 0;
+    const kx = Math.cos(lat * Math.PI / 180) * 111320, ky = 110574;
+    let min = Infinity;
+    for (const anel of area.poligonos) for (let i = 0; i < anel.length - 1; i++) {
+      const ax = (anel[i][0] - lon) * kx, ay = (anel[i][1] - lat) * ky, bx = (anel[i + 1][0] - lon) * kx, by = (anel[i + 1][1] - lat) * ky;
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+      let t = L ? -(ax * dx + ay * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+      min = Math.min(min, Math.hypot(ax + t * dx, ay + t * dy));
+    }
+    return min;
+  },
+  lerKML(texto) {
+    const doc = new DOMParser().parseFromString(texto, 'application/xml');
+    const pms = [...doc.getElementsByTagNameNS('*', 'Placemark')];
+    const out = [];
+    for (const pm of pms) {
+      const nome = (pm.getElementsByTagNameNS('*', 'name')[0]?.textContent || 'Sem nome').trim();
+      const polys = [...pm.getElementsByTagNameNS('*', 'Polygon')];
+      const aneis = [];
+      for (const pg of polys) {
+        const ob = pg.getElementsByTagNameNS('*', 'outerBoundaryIs')[0] || pg;
+        const c = ob.getElementsByTagNameNS('*', 'coordinates')[0]; if (!c) continue;
+        const pts = c.textContent.trim().split(/\s+/).map(s => s.split(',').map(Number)).filter(p => p.length >= 2 && !isNaN(p[0]) && !isNaN(p[1])).map(p => [p[0], p[1]]);
+        if (pts.length >= 3) { if (pts[0][0] !== pts.at(-1)[0] || pts[0][1] !== pts.at(-1)[1]) pts.push(pts[0]); aneis.push(pts); }
+      }
+      if (aneis.length) out.push({ nome, poligonos: aneis });
+    }
+    return out;
+  },
+  async lerKMZ(buf) { // leitor mínimo de ZIP para extrair o .kml
+    const dv = new DataView(buf); const u8 = new Uint8Array(buf);
+    let eocd = -1; for (let i = u8.length - 22; i >= 0; i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('KMZ inválido');
+    let p = dv.getUint32(eocd + 16, true); const n = dv.getUint16(eocd + 10, true);
+    for (let k = 0; k < n; k++) {
+      const metodo = dv.getUint16(p + 10, true), tam = dv.getUint32(p + 20, true);
+      const ln = dv.getUint16(p + 28, true), lx = dv.getUint16(p + 30, true), lc = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+      const nome = new TextDecoder().decode(u8.slice(p + 46, p + 46 + ln));
+      if (/\.kml$/i.test(nome)) {
+        const lln = dv.getUint16(off + 26, true), llx = dv.getUint16(off + 28, true), ini = off + 30 + lln + llx;
+        const dados = u8.slice(ini, ini + tam);
+        if (metodo === 0) return new TextDecoder().decode(dados);
+        const ds = new Blob([dados]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        return await new Response(ds).text();
+      }
+      p += 46 + ln + lx + lc;
+    }
+    throw new Error('Nenhum .kml dentro do KMZ');
+  }
+};
+
+/* =========================================================
+   Cadastros padrão (exemplos – substituir pelos reais)
+   ========================================================= */
+const PERFIS = { campo: 'Biólogo/auxiliar de campo', vet: 'Veterinário', coordCampo: 'Coordenador de campo', coordTec: 'Coordenador técnico' };
+const TIPOS_AREA = { supressao: 'Frente de supressão', soltura: 'Área de soltura', cetas: 'CETAS', rodovia: 'Trecho monitorado (rodovia)' };
+const DESTINOS = {
+  aberto: 'Em aberto (aguardando destino)',
+  atendimento: 'Em atendimento no CETAS',
+  soltura: 'Soltura',
+  obito: 'Óbito',
+  eutanasia: 'Eutanásia',
+  encaminhamento: 'Encaminhamento a outra instituição'
+};
+const DESTINOS_FINAIS = ['soltura', 'obito', 'eutanasia', 'encaminhamento'];
+
+// Espécies e status copiados da planilha "DADOS BRUTOS PADRÃO IAT.xlsx" (Etapa 1). Conferir antes de usar.
+const ESPECIES_ETAPA1 = [["Akodon sp.","Rato-do-mato","Mamíferos","NA","NA","NA"],["Amphisbaena sp.","Cobra-cega","Répteis","NA","NA","NA"],["Aplastodiscus albosignatus","Perereca-flautinha","Anfíbios","NC","LC","LC"],["Boana bischoffi","Perereca-de-inverno","Anfíbios","NC","LC","LC"],["Boana faber","Sapo-martelo","Anfíbios","NC","LC","LC"],["Bokermannohyla circumdata","Perereca-da-mata","Anfíbios","NC","LC","LC"],["Bothrops jararaca","Jararaca","Répteis","NC","LC","LC"],["Chironius bicarinatus","Cobra-cipó","Répteis","NC","LC","LC"],["Cricetidae","Rato-do-mato","Mamíferos","NA","NA","NA"],["Dipsas alternans","Dormideira","Répteis","NC","LC","LC"],["Dryophylax sp.","Cobra-espada","Répteis","NA","NA","NA"],["Enyalius iheringii","Camaleãozinho","Répteis","NC","LC","LC"],["Haddadus binotatus","Rã-do-folhiço","Anfíbios","NC","LC","LC"],["Ischnocnema henselii","Rã-da-floresta","Anfíbios","NC","LC","LC"],["Oxyrhopus clathratus","Falsa-coral","Répteis","NC","LC","LC"],["Physalaemus lateristriga","Rã-bugio","Anfíbios","NC","LC","LC"],["Placosoma glabellum","Lagarto","Répteis","NC","LC","LC"],["Proceratophrys boiei","Sapo-de-chifres","Anfíbios","NC","LC","LC"],["Rhinella ornata","Sapo-da-floresta","Anfíbios","NC","LC","LC"],["Rhinella sp.","-","Anfíbios","NA","NA","NA"],["Rodentia","-","Mamíferos","NA","NA","NA"],["Salvator merianae","Lagarto-teiú","Répteis","NC","LC","LC"],["Scinax perereca","Perereca","Anfíbios","NC","LC","LC"],["Urostrophus grilli","Papa-vento-do-rabo-rajado","Répteis","NC","LC","LC"],["Urostrophus vautieri","Iguaninha-rajada","Répteis","NC","LC","LC"],
+  ["Rhinella icterica","Sapo-cururu","Anfíbios","","",""],["Didelphis aurita","Gambá-de-orelha-preta","Mamíferos","","",""],["Dipsas neuwiedi","Dormideira","Répteis","","",""],["Coendou spinosus","Ouriço-cacheiro","Mamíferos","","",""]];
+const GRUPOS = ['Anfíbios', 'Répteis', 'Aves', 'Mamíferos', 'Peixes', 'Invertebrados'];
+
+function cadastrosPadrao() {
+  return {
+    versao: 1, atualizadoEm: new Date().toISOString(), atualizadoPor: 'modelo inicial',
+    equipe: [
+      { id: 'P1', nome: 'EXEMPLO – Coordenação Técnica', sigla: 'CT', funcao: 'Biólogo(a)', conselho: 'CRBio', registro: '', ctfValidade: '2027-12-31', artValidade: '2027-12-31', naAA: true, perfil: 'coordTec', ativo: true },
+      { id: 'P2', nome: 'EXEMPLO – Bióloga de Campo', sigla: 'BC', funcao: 'Biólogo(a)', conselho: 'CRBio', registro: '', ctfValidade: '2027-12-31', artValidade: '2027-12-31', naAA: true, perfil: 'campo', ativo: true },
+      { id: 'P3', nome: 'EXEMPLO – Médico Veterinário', sigla: 'MV', funcao: 'Médico(a) veterinário(a)', conselho: 'CRMV', registro: '', ctfValidade: '2027-12-31', artValidade: '2027-12-31', naAA: true, perfil: 'vet', ativo: true },
+    ],
+    especies: ESPECIES_ETAPA1.map(([c, p, g, b, r, i], k) => ({ id: 'E' + (k + 1), cientifico: c, popular: p, grupo: g, origem: 'Nativa', ameacaBR: b, ameacaPR: r, iucn: i })),
+    areas: [],
+    listas: {
+      campanhas: ['Supressão', 'Limpeza'],
+      metodologias: ['Busca ativa', 'Captura manual', 'Armadilha de interceptação e queda', 'Armadilha de contenção (live trap)', 'Rede de neblina', 'Entrega por terceiros', 'Encontro ocasional'],
+      fitofisionomias: ['FOM', 'FOM – estágio inicial', 'FOM – estágio médio', 'FOM – estágio avançado', 'Reflorestamento (eucalipto/pinus)', 'Campo / pastagem', 'Área antropizada', 'Área úmida / várzea'],
+      condicoes: ['Saudável', 'Ferido', 'Debilitado', 'Morto na captura', 'Não avaliado'],
+      marcacoes: ['Sem marcação', 'Microchip', 'Anilha', 'Brinco', 'Corte de escamas', 'Outra'],
+      instituicoes: ['MHNCI'],
+      metodosEutanasia: [],
+    },
+    parametros: {
+      // Colunas fixas da planilha do IAT
+      empreendimento: 'Ampliação Mina Saivá', faseLicenciamento: 'LI', tipoEstudo: 'Resgate de Fauna', bacia: 'Rio Tacaniça', municipio: 'Rio Branco do Sul',
+      proximoNumCampo: 212,  // próximo "N° de campo" (ID ###) a ser atribuído na consolidação
+      tolCapturaM: 0, tolSolturaM: 0, espacamentoSolturaM: 30, precisaoGpsM: 30, diasAlertaDoc: 30,
+      // Sazonalidade (seca/úmida) por mês. Ago–dez copiados da planilha da Etapa 1; completar os demais.
+      sazonalidade: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '', 7: '', 8: 'Seca', 9: 'Seca', 10: 'Seca', 11: 'Seca', 12: 'Seca' },
+    }
+  };
+}
+/* completa cadastros antigos com campos novos sem perder nada */
+function migrarCadastros(c) {
+  const p = cadastrosPadrao();
+  c.listas = { ...p.listas, ...c.listas }; c.parametros = { ...p.parametros, ...c.parametros };
+  if (!c.listas.metodologias && c.listas.metodos) c.listas.metodologias = c.listas.metodos;
+  for (const e of c.especies) e.origem ??= 'Nativa';
+  for (const q of c.equipe) q.sigla ??= '';
+  return c;
+}
+
+/* =========================================================
+   Estado global
+   ========================================================= */
+const S = {
+  cad: null,        // cadastros
+  disp: null,       // configuração do aparelho
+  od: null,         // configuração OneDrive
+  animais: [],
+};
+
+async function carregarEstado() {
+  S.cad = migrarCadastros((await DB.get('kv', 'cadastros')) || cadastrosPadrao());
+  if (!(await DB.get('kv', 'cadastros'))) await DB.put('kv', S.cad, 'cadastros');
+  S.disp = await DB.get('kv', 'dispositivo');
+  if (!S.disp) {
+    S.disp = { devId: uidAleatorio(4), nome: '', usuarioId: '', contadores: {}, seq: 0, criadoEm: new Date().toISOString() };
+    await DB.put('kv', S.disp, 'dispositivo');
+  }
+  S.od = (await DB.get('kv', 'onedrive')) || { clientId: '', shareUrl: '', driveId: '', folderId: '', tokens: null, ultimoEnvio: null };
+  S.animais = await DB.all('animais');
+}
+const salvarDisp = () => DB.put('kv', S.disp, 'dispositivo');
+const salvarOD = () => DB.put('kv', S.od, 'onedrive');
+async function salvarCad(motivo) {
+  S.cad.versao = (S.cad.versao || 0) + 1; S.cad.atualizadoEm = new Date().toISOString(); S.cad.atualizadoPor = pessoa(S.disp.usuarioId)?.nome || '?';
+  await DB.put('kv', S.cad, 'cadastros');
+}
+
+const pessoa = id => S.cad.equipe.find(p => p.id === id);
+const especie = id => S.cad.especies.find(e => e.id === id);
+const area = id => S.cad.areas.find(a => a.id === id);
+const usuario = () => pessoa(S.disp.usuarioId);
+/* Cópia dos nomes no próprio registro: o dado continua legível mesmo se um aparelho tiver cadastros desatualizados */
+function refsDe(r) {
+  const e = especie(r.especieId);
+  return {
+    especie: e ? { cientifico: e.cientifico, popular: e.popular, grupo: e.grupo, ameacaBR: e.ameacaBR, ameacaPR: e.ameacaPR, iucn: e.iucn } : r._ref?.especie,
+    coletor: pessoa(r.coletorId)?.nome || r._ref?.coletor, frente: area(r.frenteId)?.nome || r._ref?.frente,
+    areaSoltura: area(r.soltura?.areaId)?.nome || r._ref?.areaSoltura, respSoltura: pessoa(r.soltura?.responsavelId)?.nome || r._ref?.respSoltura,
+    respEutanasia: pessoa(r.eutanasia?.responsavelId)?.nome || r._ref?.respEutanasia, cadVersao: S.cad.versao
+  };
+}
+const espR = r => especie(r.especieId) || r._ref?.especie || {};
+const nomeP = (id, alt) => pessoa(id)?.nome || alt || '';
+const nomeA = (id, alt) => area(id)?.nome || alt || '';
+const ehCoord = () => ['coordCampo', 'coordTec'].includes(usuario()?.perfil);
+const ehCoordTec = () => usuario()?.perfil === 'coordTec';
+
+/* Situação documental de uma pessoa em uma data */
+function situacaoPessoa(p, dataISO = hojeISO()) {
+  const prob = [], alerta = [];
+  if (!p) return { ok: false, prob: ['pessoa não cadastrada'], alerta };
+  if (!p.ativo) prob.push('inativo no cadastro');
+  if (!p.naAA) prob.push('não incluído(a) na Autorização Ambiental');
+  for (const [campo, nome] of [['ctfValidade', 'Certificado do CTF'], ['artValidade', 'ART']]) {
+    const v = p[campo];
+    if (!v) prob.push(`${nome} sem validade cadastrada`);
+    else if (v < dataISO) prob.push(`${nome} vencido(a) em ${fmtData(v)}`);
+    else if (diasEntre(dataISO, v) <= S.cad.parametros.diasAlertaDoc) alerta.push(`${nome} vence em ${fmtData(v)} (${diasEntre(dataISO, v)} dias)`);
+  }
+  return { ok: prob.length === 0, prob, alerta };
+}
+
+/* =========================================================
+   Registro de eventos (nada é apagado nem sobrescrito)
+   ========================================================= */
+const padID = n => String(n).padStart(3, '0');
+/* Nome do animal na tela: "ID 212 · PA-011226-01" depois da consolidação; só o código antes */
+const rotulo = a => a ? (a.numCampo ? `ID ${padID(a.numCampo)}` : a.id) : '';
+const rotuloCompleto = a => a.numCampo ? `ID ${padID(a.numCampo)} · ${a.id}` : a.id;
+
+/* Só os campos que mudaram, com o valor real: permite juntar alterações feitas em aparelhos diferentes
+   (ex.: o coordenador dá o Nº de campo e o resgatador registra a soltura) sem uma apagar a outra. */
+function folhas(o, pre = '', out = {}) {
+  for (const [k, v] of Object.entries(o || {})) {
+    const c = pre ? `${pre}.${k}` : k;
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) folhas(v, c, out); else out[c] = v;
+  }
+  return out;
+}
+function patchDe(antes, depois) {
+  const a = folhas(antes), d = folhas(depois), p = {};
+  for (const c of new Set([...Object.keys(a), ...Object.keys(d)])) {
+    if (c === 'id' || c === 'conflito') continue;
+    if (d[c] === undefined && Object.keys(d).some(k => k.startsWith(c + '.'))) continue; // virou objeto: vão os filhos
+    if (JSON.stringify(a[c]) !== JSON.stringify(d[c])) p[c] = d[c] === undefined ? null : d[c];
+  }
+  return p;
+}
+function aplicarPatch(o, p) {
+  for (const c of Object.keys(p).sort((x, y) => y.split('.').length - x.split('.').length)) gravarCaminho(o, c, clone(p[c] ?? null));
+  return o;
+}
+
+async function registrarEvento({ tipo, rid, snap, antes = null, mud = [], motivo = '', avisos = [] }) {
+  S.disp.seq = (S.disp.seq || 0) + 1;
+  await salvarDisp();
+  const u = usuario();
+  const ev = {
+    uid: `${S.disp.devId}-${String(S.disp.seq).padStart(6, '0')}`,
+    dev: S.disp.devId, devNome: S.disp.nome, seq: S.disp.seq,
+    ts: new Date().toISOString(), dia: hojeISO(),
+    por: S.disp.usuarioId, porNome: u?.nome || '',
+    tipo, rid, snap, patch: antes ? patchDe(antes, snap) : null, mud, motivo, avisos, versaoApp: VERSAO_APP, cadVersao: S.cad.versao, enviado: false
+  };
+  // evento e estado atual gravados na MESMA transação: ou grava os dois, ou nenhum
+  await DB.tx(['eventos', 'animais'], 'readwrite', t => {
+    t.objectStore('eventos').put(ev);
+    t.objectStore('animais').put(snap);
+  });
+  const i = S.animais.findIndex(a => a.id === snap.id);
+  if (i >= 0) S.animais[i] = snap; else S.animais.push(snap);
+  atualizarPendentes();
+  return ev;
+}
+
+/* Código individual do animal: SIGLA-DDMMAA-NN (sigla de quem lança, data da captura, sequência do dia).
+   Gerado no próprio celular, sem sinal, sem depender de outros aparelhos. */
+const siglaDe = p => (p?.sigla || '').toUpperCase();
+function prefixoCodigo(dataISO) { const [y, m, d] = (dataISO || hojeISO()).split('-'); return `${siglaDe(usuario())}-${d}${m}${y.slice(2)}`; }
+function proximoCodigo(dataISO) {
+  if (!siglaDe(usuario())) return null;
+  const pre = prefixoCodigo(dataISO);
+  const usados = S.animais.filter(a => a.id.startsWith(pre + '-')).map(a => Number(a.id.slice(pre.length + 1)) || 0);
+  const n = Math.max(S.disp.contadores?.[pre] || 0, ...usados, 0) + 1;
+  return `${pre}-${String(n).padStart(2, '0')}`;
+}
+async function reservarCodigo(dataISO) {
+  const c = proximoCodigo(dataISO);
+  if (!c) throw new Error('A sua sigla não está cadastrada. Peça ao coordenador técnico (Ajustes › Equipe).');
+  S.disp.contadores ??= {}; S.disp.contadores[prefixoCodigo(dataISO)] = Number(c.split('-').pop()); await salvarDisp();
+  return c;
+}
+
+/* =========================================================
+   Validação: impossível = bloqueia; improvável = aviso com justificativa
+   ========================================================= */
+function novoRegistro() {
+  return {
+    id: null, dataCaptura: hojeISO(), horaCaptura: horaLocal(), coletorId: S.disp.usuarioId || '', frenteId: S.disp.ultimo?.frenteId || '',
+    captura: null, metodo: S.disp.ultimo?.metodo || '', fitofisionomia: S.disp.ultimo?.fitofisionomia || '', especieId: '', condicao: '', sexo: '', faixaEtaria: '',
+    pesoG: '', comprimentoMm: '', marcacao: { tipo: '', numero: '' }, fotos: [], obs: '',
+    destino: { tipo: 'aberto', data: '' },
+    soltura: { areaId: '', ponto: null, responsavelId: '' },
+    obito: { causa: '' },
+    eutanasia: { metodo: '', motivo: '', responsavelId: '' },
+    colecao: { destinado: false, tombo: '', instituicao: '', dataEntrega: '' },
+    encaminhamento: { instituicao: '', motivo: '' },
+    atendimento: { dataEntrada: '' },
+    campanha: S.disp.ultimo?.campanha || '', metodoTipo: 'Direto', tipoRegistro: 'Primário', numCampo: null, avisos: [], anulado: false
+  };
+}
+
+function validar(r) {
+  const E = [], A = [], P = S.cad.parametros, hoje = hojeISO();
+  const ok = v => v !== undefined && v !== null && String(v).trim() !== '';
+  // --- captura
+  if (!ok(r.dataCaptura)) E.push('Data da captura é obrigatória.');
+  else if (r.dataCaptura > hoje) E.push('A data da captura não pode ser no futuro.');
+  if (!ok(r.coletorId)) E.push('Escolha o coletor na lista da equipe.');
+  else { const s = situacaoPessoa(pessoa(r.coletorId), r.dataCaptura || hoje); if (!s.ok) E.push(`Coletor irregular na data da captura: ${s.prob.join('; ')}.`); }
+  if (!r.captura || !isFinite(r.captura.lat) || !isFinite(r.captura.lon)) E.push('Coordenada de captura é obrigatória (GPS ou digitada). Sem ela o registro não é salvo.');
+  else if (Math.abs(r.captura.lat) > 90 || Math.abs(r.captura.lon) > 180) E.push('Coordenada de captura inválida.');
+  const frentes = S.cad.areas.filter(a => a.tipo === 'supressao' && a.ativo !== false);
+  if (frentes.length && !ok(r.frenteId)) E.push('Escolha a frente de supressão.');
+  if (!ok(r.metodo)) E.push('Metodologia empregada é obrigatória.');
+  if (!ok(r.campanha)) E.push('Informe a campanha/fase (ex.: Supressão ou Limpeza).');
+  if (!ok(r.fitofisionomia)) E.push('Fitofisionomia é obrigatória.');
+  if (!ok(r.especieId)) E.push('Escolha a espécie na lista.');
+  if (!ok(r.condicao)) E.push('Condição na captura é obrigatória ("Não avaliado" é uma opção).');
+  if (!ok(r.sexo)) E.push('Sexo é obrigatório ("Não avaliado" é uma opção).');
+  if (!ok(r.faixaEtaria)) E.push('Faixa etária é obrigatória ("Não avaliado" é uma opção).');
+  if (!ok(r.marcacao.tipo)) E.push('Marcação é obrigatória (escolha "Sem marcação" se for o caso).');
+  else if (r.marcacao.tipo !== 'Sem marcação' && !ok(r.marcacao.numero)) E.push(`Informe o número/código da marcação (${r.marcacao.tipo}).`);
+
+  // avisos de captura
+  if (r.captura && isFinite(r.captura.lat)) {
+    const fr = area(r.frenteId);
+    if (fr) {
+      const d = Geo.distAteArea(r.captura.lat, r.captura.lon, fr);
+      if (d !== null && d > P.tolCapturaM) A.push({ cod: 'captura_fora', texto: `Captura a ${Math.round(d)} m fora do polígono "${fr.nome}" (tolerância: ${P.tolCapturaM} m).` });
+    }
+    if (r.captura.prec && r.captura.prec > P.precisaoGpsM) A.push({ cod: 'gps_captura', texto: `Precisão do GPS na captura de ±${Math.round(r.captura.prec)} m (limite: ${P.precisaoGpsM} m).` });
+  }
+  if (r.dataCaptura && r.dataCaptura < hoje && diasEntre(r.dataCaptura, hoje) > 2 && !r.id) A.push({ cod: 'lancamento_tardio', texto: `Captura de ${fmtData(r.dataCaptura)} lançada ${diasEntre(r.dataCaptura, hoje)} dias depois.` });
+
+  // --- destino
+  const t = r.destino.tipo;
+  if (!DESTINOS[t]) E.push('Destino inválido.');
+  if (t === 'atendimento') {
+    const de = r.atendimento?.dataEntrada;
+    if (!ok(de)) E.push('Informe a data de entrada no CETAS.');
+    else if (r.dataCaptura && de < r.dataCaptura) E.push('A entrada no CETAS não pode ser anterior à captura.');
+    else if (de > hoje) E.push('A data de entrada no CETAS não pode ser no futuro.');
+  }
+  if (DESTINOS_FINAIS.includes(t)) {
+    if (!ok(r.destino.data)) E.push(`Informe a data do destino (${DESTINOS[t]}).`);
+    else {
+      if (r.dataCaptura && r.destino.data < r.dataCaptura) E.push(`A data do destino (${fmtData(r.destino.data)}) não pode ser anterior à captura (${fmtData(r.dataCaptura)}).`);
+      if (r.destino.data > hoje) E.push('A data do destino não pode ser no futuro.');
+    }
+  }
+  if (t === 'soltura') {
+    const s = r.soltura;
+    if (!ok(s.areaId)) E.push('Escolha a área de soltura.');
+    if (!s.ponto || !isFinite(s.ponto.lat)) E.push('Coordenada de soltura é obrigatória.');
+    if (!ok(s.responsavelId)) E.push('Escolha o responsável pela soltura.');
+    else { const st = situacaoPessoa(pessoa(s.responsavelId), r.destino.data || hoje); if (!st.ok) E.push(`Responsável pela soltura irregular: ${st.prob.join('; ')}.`); }
+    if (r.condicao === 'Morto na captura') E.push('Animal registrado como "Morto na captura" não pode ter soltura.');
+    if (s.ponto && isFinite(s.ponto.lat)) {
+      const ar = area(s.areaId);
+      if (ar) { const d = Geo.distAteArea(s.ponto.lat, s.ponto.lon, ar); if (d !== null && d > P.tolSolturaM) A.push({ cod: 'soltura_fora', texto: `Soltura a ${Math.round(d)} m fora da área "${ar.nome}" (tolerância: ${P.tolSolturaM} m).` }); }
+      const prox = solturasProximas(r);
+      if (prox.length) A.push({ cod: 'soltura_proxima', texto: `Soltura a menos de ${P.espacamentoSolturaM} m de ${prox.length} soltura(s) anterior(es) da mesma espécie: ${prox.map(p => `${rotulo(p.a)} (${Math.round(p.d)} m)`).join(', ')}.` });
+      if (s.ponto.prec && s.ponto.prec > P.precisaoGpsM) A.push({ cod: 'gps_soltura', texto: `Precisão do GPS na soltura de ±${Math.round(s.ponto.prec)} m (limite: ${P.precisaoGpsM} m).` });
+    }
+  }
+  if (t === 'obito' && !ok(r.obito.causa)) E.push('Informe a causa provável do óbito ("Indeterminada" se for o caso).');
+  if (t === 'eutanasia') {
+    if (!ok(r.eutanasia.metodo)) E.push('Eutanásia exige o método.');
+    if (!ok(r.eutanasia.motivo)) E.push('Eutanásia exige o motivo.');
+    if (!ok(r.eutanasia.responsavelId)) E.push('Eutanásia exige o veterinário responsável.');
+    else if (pessoa(r.eutanasia.responsavelId)?.perfil !== 'vet') E.push('O responsável pela eutanásia precisa ser um veterinário do cadastro.');
+    else { const st = situacaoPessoa(pessoa(r.eutanasia.responsavelId), r.destino.data || hoje); if (!st.ok) E.push(`Veterinário irregular: ${st.prob.join('; ')}.`); }
+  }
+  if ((t === 'obito' || t === 'eutanasia') && r.condicao === 'Saudável') A.push({ cod: 'saudavel_obito', texto: `Condição na captura "Saudável" com destino ${DESTINOS[t]}.` });
+  if (r.colecao.destinado || ok(r.colecao.tombo)) {
+    if (!['obito', 'eutanasia'].includes(t)) E.push('Tombo de coleção só é aceito com destino Óbito ou Eutanásia.');
+    if (!ok(r.colecao.instituicao)) E.push('Informe a instituição da coleção.');
+  }
+  if (t === 'encaminhamento') {
+    if (!ok(r.encaminhamento.instituicao)) E.push('Informe a instituição de destino do encaminhamento.');
+    if (!ok(r.encaminhamento.motivo)) E.push('Informe o motivo do encaminhamento.');
+  }
+  return { erros: E, avisos: A };
+}
+
+function solturasProximas(r) {
+  const P = S.cad.parametros, out = [];
+  const p = r.soltura.ponto; if (!p) return out;
+  for (const a of S.animais) {
+    if (a.id === r.id || a.anulado || a.especieId !== r.especieId || a.destino.tipo !== 'soltura' || !a.soltura.ponto) continue;
+    const d = Geo.distM(p.lat, p.lon, a.soltura.ponto.lat, a.soltura.ponto.lon);
+    if (d < P.espacamentoSolturaM) out.push({ a, d });
+  }
+  return out.sort((x, y) => x.d - y.d);
+}
+
+/* Diferenças entre duas versões do registro (para o histórico) */
+const ROTULOS = {
+  dataCaptura: 'Data da captura', horaCaptura: 'Hora da captura', coletorId: 'Coletor', frenteId: 'Frente de supressão',
+  'captura.lat': 'Latitude captura', 'captura.lon': 'Longitude captura', metodo: 'Metodologia', fitofisionomia: 'Fitofisionomia',
+  especieId: 'Espécie', condicao: 'Condição', sexo: 'Sexo', faixaEtaria: 'Faixa etária', pesoG: 'Peso (g)', comprimentoMm: 'Comprimento (mm)',
+  'marcacao.tipo': 'Marcação', 'marcacao.numero': 'Nº da marcação', obs: 'Observações', 'destino.tipo': 'Destino', 'destino.data': 'Data do destino',
+  'soltura.areaId': 'Área de soltura', 'soltura.ponto.lat': 'Latitude soltura', 'soltura.ponto.lon': 'Longitude soltura', 'soltura.responsavelId': 'Responsável soltura',
+  'obito.causa': 'Causa do óbito', 'eutanasia.metodo': 'Método eutanásia', 'eutanasia.motivo': 'Motivo eutanásia', 'eutanasia.responsavelId': 'Responsável eutanásia',
+  'colecao.destinado': 'Destinado a coleção', 'colecao.tombo': 'Tombo', 'colecao.instituicao': 'Instituição', 'colecao.dataEntrega': 'Entrega à coleção',
+  numCampo: 'Nº de campo (IAT)', campanha: 'Campanha/fase', metodoTipo: 'Método', tipoRegistro: 'Tipo de registro',
+  'encaminhamento.instituicao': 'Instituição (encaminhamento)', 'atendimento.dataEntrada': 'Entrada no CETAS', 'encaminhamento.motivo': 'Motivo (encaminhamento)', fotos: 'Fotos', anulado: 'Anulado'
+};
+function achatar(o, pre = '', out = {}) {
+  for (const [k, v] of Object.entries(o || {})) {
+    const c = pre ? `${pre}.${k}` : k;
+    if (['_ref', 'avisos', 'atualizadoEm', 'atualizadoPor', 'criadoEm', 'criadoPor', 'criadoPorNome', 'dev', 'id', 'conflito'].includes(c)) continue;
+    if (c === 'captura.prec' || c === 'captura.origem' || c === 'soltura.ponto.prec' || c === 'soltura.ponto.origem' || c === 'captura.ts' || c === 'soltura.ponto.ts') continue;
+    if (Array.isArray(v)) out[c] = v.join(',');
+    else if (v && typeof v === 'object') achatar(v, c, out);
+    else out[c] = v;
+  }
+  return out;
+}
+function valorLegivel(campo, v) {
+  if (v === '' || v === null || v === undefined) return '(vazio)';
+  if (/Id$/.test(campo)) return pessoa(v)?.nome || especie(v)?.cientifico || area(v)?.nome || v;
+  if (campo === 'destino.tipo') return DESTINOS[v] || v;
+  if (campo === 'fotos') return `${String(v).split(',').filter(Boolean).length} foto(s)`;
+  if (/data/i.test(campo) && /^\d{4}-\d\d-\d\d$/.test(v)) return fmtData(v);
+  return String(v);
+}
+function diferencas(antes, depois) {
+  const a = achatar(antes), d = achatar(depois), out = [];
+  for (const c of new Set([...Object.keys(a), ...Object.keys(d)])) {
+    const va = a[c] ?? '', vd = d[c] ?? '';
+    if (String(va) === String(vd)) continue;
+    // "preenchido" = correção de um dado que já existia (exige motivo). Dar destino a um animal em aberto ou incluir fotos não é correção.
+    const preenchido = String(va) !== '' && va !== false && c !== 'fotos' && !(c === 'destino.tipo' && ['aberto', 'atendimento'].includes(va));
+    out.push({ campo: c, rotulo: ROTULOS[c] || c, de: va, para: vd, preenchido });
+  }
+  return out;
+}
+
+/* =========================================================
+   Planilha de registros (CSV para Excel, separador ;)
+   ========================================================= */
+function linhasPlanilha(lista) {
+  const P = S.cad.parametros;
+  const cab = ['Nº de campo', 'Código individual', 'Data', 'Hora', 'Grupo', 'Espécie', 'Nome popular', 'Coletor', 'Frente de supressão',
+    'Lat captura', 'Lon captura', 'UTM zona captura', 'UTM E captura', 'UTM N captura', 'Precisão GPS captura (m)',
+    'Campanha/fase', 'Método', 'Metodologia', 'Fitofisionomia', 'Condição', 'Sexo', 'Faixa etária', 'Peso (g)', 'Comprimento (mm)',
+    'Marcação', 'Nº marcação', 'Destino', 'Data destino', 'Área de soltura', 'Lat soltura', 'Lon soltura',
+    'UTM E soltura', 'UTM N soltura', 'Responsável soltura', 'Causa óbito', 'Eutanásia – método', 'Eutanásia – motivo', 'Eutanásia – responsável',
+    'Tombo', 'Instituição coleção', 'Encaminhado para', 'Status nacional', 'Status estadual (PR)', 'IUCN', 'Sazonalidade',
+    'Avisos justificados', 'Observações', 'Fotos', 'Lançado por', 'Aparelho'];
+  const num = v => (v === '' || v == null || !isFinite(v)) ? '' : String(v).replace('.', ',');
+  const rows = [cab];
+  for (const r of [...lista].sort((a, b) => ((a.numCampo || 1e9) - (b.numCampo || 1e9)) || (a.dataCaptura + a.criadoEm).localeCompare(b.dataCaptura + b.criadoEm))) {
+    if (r.anulado) continue;
+    const e = espR(r), R = r._ref || {}, c = r.captura || {}, sp = r.soltura?.ponto || {};
+    const uc = isFinite(c.lat) ? Geo.paraUTM(c.lat, c.lon) : {}, us = isFinite(sp.lat) ? Geo.paraUTM(sp.lat, sp.lon) : {};
+    const mes = r.dataCaptura ? Number(r.dataCaptura.slice(5, 7)) : 0;
+    const sol = r.destino.tipo === 'soltura';
+    rows.push([
+      r.numCampo ? `ID ${padID(r.numCampo)}` : '', r.id, fmtData(r.dataCaptura), r.horaCaptura, e.grupo, e.cientifico, e.popular, nomeP(r.coletorId, R.coletor), nomeA(r.frenteId, R.frente),
+      num(c.lat?.toFixed(6)), num(c.lon?.toFixed(6)), uc.zona ? uc.zona + uc.letra : '', uc.E, uc.N, num(c.prec ? Math.round(c.prec) : ''),
+      r.campanha, r.metodoTipo, r.metodo, r.fitofisionomia, r.condicao, r.sexo, r.faixaEtaria, num(r.pesoG), num(r.comprimentoMm),
+      r.marcacao.tipo, r.marcacao.numero, DESTINOS[r.destino.tipo], fmtData(r.destino.data),
+      sol ? nomeA(r.soltura.areaId, R.areaSoltura) : '', sol ? num(sp.lat?.toFixed(6)) : '', sol ? num(sp.lon?.toFixed(6)) : '',
+      sol ? us.E : '', sol ? us.N : '', sol ? nomeP(r.soltura.responsavelId, R.respSoltura) : '',
+      r.destino.tipo === 'obito' ? r.obito.causa : '',
+      r.destino.tipo === 'eutanasia' ? r.eutanasia.metodo : '', r.destino.tipo === 'eutanasia' ? r.eutanasia.motivo : '', r.destino.tipo === 'eutanasia' ? nomeP(r.eutanasia.responsavelId, R.respEutanasia) : '',
+      r.colecao.tombo, r.colecao.destinado ? r.colecao.instituicao : '', r.destino.tipo === 'encaminhamento' ? r.encaminhamento.instituicao : '',
+      e.ameacaBR, e.ameacaPR, e.iucn, P.sazonalidade?.[mes] || '',
+      (r.avisos || []).map(a => `${a.texto} Justificativa: ${a.justificativa}`).join(' | '), r.obs, (r.fotos || []).length,
+      r.criadoPorNome || pessoa(r.criadoPor)?.nome, r.dev
+    ]);
+  }
+  return rows;
+}
+/* Planilha no padrão "DADOS BRUTOS PADRÃO IAT" (aba VERTEBRADOS / Coleção), mesmas 26 colunas */
+const CAB_IAT = [
+  ['N° de campo', 'dd/mm/aa', 'Empreendimento', 'Sazonalidade (seca/úmida)', 'Fase de licenciamento', 'Tipo de estudo de fauna ', 'Bacia Hidrográfica', 'Fitofisionomia', 'Municipio', 'Grupo Taxônomico', 'Espécie', '', 'Nativa/Exótica', 'Tipo de Registro', 'Localização do Registro', '', 'Localização de Soltura', '', 'Status', '', '', 'Número da campanha', 'Método', 'Metodologias empregadas ', 'Número da marcação (se aplicável)', 'Número de tombamento (se aplicável)', 'Código individual (app)'],
+  ['', '', '', '', '', '', '', '', '', '', 'Nome Científico', 'Nome vulgar', '', '', 'X', 'Y', 'X', 'Y', 'Nacional', 'Estadual', 'IUCN', '', '', '', '', '', '']
+];
+function linhasIAT(lista, soColecao = false) {
+  const P = S.cad.parametros, rows = [...CAB_IAT];
+  const ordem = a => (a.numCampo ? String(a.numCampo).padStart(6, '0') : 'Z') + a.dataCaptura + (a.horaCaptura || '') + a.criadoEm;
+  for (const r of [...lista].filter(a => !a.anulado && (!soColecao || a.colecao?.destinado)).sort((a, b) => ordem(a).localeCompare(ordem(b)))) {
+    const e = espR(r), c = r.captura || {}, sp = r.soltura?.ponto, sol = r.destino.tipo === 'soltura' && sp;
+    const uc = isFinite(c.lat) ? Geo.paraUTM(c.lat, c.lon) : {}, us = sol ? Geo.paraUTM(sp.lat, sp.lon) : null;
+    const mes = Number((r.dataCaptura || '').slice(5, 7));
+    rows.push([
+      r.numCampo ? `ID ${padID(r.numCampo)}` : '', fmtData(r.dataCaptura), P.empreendimento, P.sazonalidade?.[mes] || '', P.faseLicenciamento, P.tipoEstudo, P.bacia,
+      r.fitofisionomia, P.municipio, e.grupo, e.cientifico, e.popular, e.origem || 'Nativa', r.tipoRegistro || 'Primário',
+      uc.E ?? '', uc.N ?? '', us ? us.E : '-', us ? us.N : '-', e.ameacaBR, e.ameacaPR, e.iucn,
+      r.campanha, r.metodoTipo || 'Direto', r.metodo, r.marcacao.tipo && r.marcacao.tipo !== 'Sem marcação' ? r.marcacao.numero : '',
+      r.colecao?.destinado ? [r.colecao.instituicao, r.colecao.tombo].filter(Boolean).join(' ') : '', r.id
+    ]);
+  }
+  return rows;
+}
+/* Nº de campo contínuo (ID ###) – só no aparelho do coordenador técnico, depois de consolidar */
+async function atribuirNumCampo(ateData) {
+  const P = S.cad.parametros, u = usuario();
+  let n = Math.max(Number(P.proximoNumCampo) || 1, ...S.animais.map(a => (a.numCampo || 0) + 1));
+  const chave = a => a.dataCaptura + (a.horaCaptura || '') + a.criadoEm;
+  const fila = S.animais.filter(a => !a.anulado && !a.conflito && !a.numCampo && a.dataCaptura <= ateData).sort((a, b) => chave(a).localeCompare(chave(b)));
+  for (const a of fila) {
+    const snap = { ...clone(a), numCampo: n, atualizadoEm: new Date().toISOString(), atualizadoPor: u.id };
+    await registrarEvento({ tipo: 'alterar', rid: a.id, snap, antes: a, mud: [{ campo: 'numCampo', rotulo: 'Nº de campo (IAT)', de: '', para: `ID ${padID(n)}` }], motivo: 'Atribuição do Nº de campo na consolidação' });
+    n++;
+  }
+  P.proximoNumCampo = n; await salvarCad();
+  return fila.length;
+}
+function numCampoRepetidos() {
+  const m = new Map(); for (const a of S.animais) if (a.numCampo && !a.anulado) m.set(a.numCampo, [...(m.get(a.numCampo) || []), a.id]);
+  return [...m].filter(([, l]) => l.length > 1);
+}
+function csv(rows) {
+  return '﻿' + rows.map(l => l.map(v => { const s = String(v ?? ''); return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(';')).join('\r\n');
+}
+function baixar(nome, conteudo, tipo = 'text/plain') {
+  const blob = conteudo instanceof Blob ? conteudo : new Blob([conteudo], { type: tipo });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nome;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+async function compartilharOuBaixar(nome, conteudo, tipo) {
+  const blob = new Blob([conteudo], { type: tipo });
+  const arq = new File([blob], nome, { type: tipo });
+  if (navigator.canShare && navigator.canShare({ files: [arq] })) {
+    try { await navigator.share({ files: [arq], title: nome }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  baixar(nome, blob);
+}
+function lerCSV(texto) {
+  texto = texto.replace(/^﻿/, '');
+  const sep = (texto.split('\n')[0].match(/;/g) || []).length >= (texto.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cel = '', q = false;
+  for (let i = 0; i < texto.length; i++) {
+    const ch = texto[i];
+    if (q) { if (ch === '"' && texto[i + 1] === '"') { cel += '"'; i++; } else if (ch === '"') q = false; else cel += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cel); cel = ''; }
+    else if (ch === '\n') { row.push(cel.replace(/\r$/, '')); rows.push(row); row = []; cel = ''; }
+    else cel += ch;
+  }
+  if (cel || row.length) { row.push(cel); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim()));
+}
+
+/* =========================================================
+   Pacotes: o que vai para o OneDrive (ou por WhatsApp/cabo)
+   ========================================================= */
+async function montarPacote(dia, comFotos = false) {
+  const evs = (await DB.byIndex('eventos', 'dia', dia)).filter(e => e.dev === S.disp.devId);
+  const p = { formato: 'resgate-fauna/pacote', versao: 1, dev: S.disp.devId, devNome: S.disp.nome, dia, geradoEm: new Date().toISOString(), versaoApp: VERSAO_APP, eventos: evs.map(e => { const c = { ...e }; delete c.enviado; return c; }) };
+  if (comFotos) {
+    p.fotos = [];
+    const rids = new Set(evs.map(e => e.rid));
+    for (const rid of rids) for (const f of await DB.byIndex('fotos', 'rid', rid)) p.fotos.push({ uid: f.uid, rid: f.rid, ts: f.ts, dados: await blobParaBase64(f.blob) });
+  }
+  return p;
+}
+async function pacoteNaoEnviados() { // plano B: tudo deste celular que ainda não chegou ao OneDrive
+  const evs = (await DB.all('eventos')).filter(e => e.dev === S.disp.devId && !e.enviado);
+  const fotos = [];
+  for (const f of (await DB.all('fotos')).filter(f => !f.enviado)) fotos.push({ uid: f.uid, rid: f.rid, ts: f.ts, dados: await blobParaBase64(f.blob) });
+  return { formato: 'resgate-fauna/pacote', versao: 1, dev: S.disp.devId, devNome: S.disp.nome, dia: hojeISO(), geradoEm: new Date().toISOString(), versaoApp: VERSAO_APP, eventos: evs.map(e => { const c = { ...e }; delete c.enviado; return c; }), fotos };
+}
+async function gerarArquivoDoDia() {
+  const p = await pacoteNaoEnviados();
+  if (!p.eventos.length && !p.fotos.length) return toast('Nada pendente: tudo já chegou ao OneDrive.');
+  const u = usuario(), nome = `${hojeISO()}_${siglaDe(u) || S.disp.devId}_resgate_${p.eventos.length}lanc.json`;
+  await compartilharOuBaixar(nome, JSON.stringify(p), 'application/json');
+  toast('Envie o arquivo ao coordenador. Os dados continuam neste celular até o envio ao OneDrive.', 5000);
+}
+async function pacoteCompleto() { // backup de tudo o que este aparelho tem
+  const evs = await DB.all('eventos');
+  const fotos = [];
+  for (const f of await DB.all('fotos')) fotos.push({ uid: f.uid, rid: f.rid, ts: f.ts, dados: await blobParaBase64(f.blob) });
+  return { formato: 'resgate-fauna/pacote', versao: 1, dev: S.disp.devId, devNome: S.disp.nome, dia: 'completo', geradoEm: new Date().toISOString(), versaoApp: VERSAO_APP, eventos: evs.map(e => { const c = { ...e }; delete c.enviado; return c; }), fotos };
+}
+const blobParaBase64 = b => new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
+const base64ParaBlob = async d => (await fetch(d)).blob();
+
+/* Junta eventos vindos de outros aparelhos. Devolve um resumo. */
+async function importarPacote(p) {
+  if (p?.formato !== 'resgate-fauna/pacote') throw new Error('Arquivo não é um pacote do Resgate de Fauna.');
+  let novos = 0, conflitos = 0; const afetados = new Set();
+  const existentes = new Map((await DB.all('eventos')).map(e => [e.uid, e]));
+  const criadores = new Map(); for (const e of existentes.values()) if (e.tipo === 'criar') criadores.set(e.rid, e.dev);
+  for (const ev of p.eventos || []) {
+    if (existentes.has(ev.uid)) continue;
+    // o aparelho que criou o registro vem em snap.dev; mesmo ID criado por outro aparelho = conflito de numeração
+    const criador = ev.snap?.dev || ev.dev;
+    const dono = criadores.get(ev.rid);
+    let rid = ev.rid;
+    if (dono && dono !== criador) { rid = `${ev.rid}-CONFLITO-${criador}`; if (ev.tipo === 'criar') conflitos++; }
+    const e2 = { ...ev, rid, snap: { ...ev.snap, id: rid, conflito: rid !== ev.rid }, enviado: true, importado: true };
+    if (ev.tipo === 'criar' && !criadores.has(rid)) criadores.set(rid, criador);
+    await DB.put('eventos', e2); existentes.set(e2.uid, e2); afetados.add(rid); novos++;
+  }
+  for (const f of p.fotos || []) {
+    if (await DB.get('fotos', f.uid)) continue;
+    await DB.put('fotos', { uid: f.uid, rid: f.rid, ts: f.ts, blob: await base64ParaBlob(f.dados), enviado: true });
+  }
+  for (const rid of afetados) await reconstruir(rid);
+  S.animais = await DB.all('animais');
+  const cadVersao = Math.max(0, ...(p.eventos || []).map(e => e.cadVersao || 0));
+  return { novos, conflitos, registros: afetados.size, cadNovo: cadVersao > (S.cad.versao || 0) ? cadVersao : 0 };
+}
+/* O estado do animal é sempre o último evento em ordem de tempo */
+async function reconstruir(rid) {
+  const evs = (await DB.byIndex('eventos', 'rid', rid)).sort((a, b) => a.ts.localeCompare(b.ts) || a.uid.localeCompare(b.uid));
+  if (!evs.length) return;
+  let est = null;
+  for (const e of evs) est = (!est || !e.patch) ? clone(e.snap) : aplicarPatch(est, e.patch);
+  est.id = rid; est.conflito = evs.some(e => e.snap?.conflito);
+  await DB.put('animais', est);
+}
+
+/* =========================================================
+   Interface: utilidades de tela
+   ========================================================= */
+function dialogo(html, botoes = [{ t: 'OK', v: true, pri: true }]) {
+  return new Promise(res => {
+    const d = $('#dlg'); $('#dlgCorpo').innerHTML = html; const pe = $('#dlgPe'); pe.innerHTML = '';
+    for (const b of botoes) {
+      const el = document.createElement('button'); el.className = 'btn' + (b.pri ? ' pri' : '') + (b.perigo ? ' perigo' : ''); el.textContent = b.t;
+      el.onclick = () => { if (b.antes && b.antes() === false) return; d.close(); res(b.v); }; pe.appendChild(el);
+    }
+    d.oncancel = e => { e.preventDefault(); };
+    d.showModal();
+  });
+}
+const confirmar = (txt, sim = 'Confirmar') => dialogo(`<p>${txt}</p>`, [{ t: 'Cancelar', v: false }, { t: sim, v: true, pri: true }]);
+const opcoes = (lista, sel, vazio = '— escolha —') => `<option value="">${vazio}</option>` + lista.map(o => { const [v, t, dis] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(sel) ? 'selected' : ''} ${dis ? 'disabled' : ''}>${esc(t)}</option>`; }).join('');
+const L = (txt, ob) => `<label>${txt}${ob ? ' <span class="ob">*</span>' : ''}</label>`;
+
+function atualizarCabecalho() {
+  const u = usuario(), p = S.pendentes || 0;
+  const env = Sync.ocupado ? '⇅ enviando…' : p ? `● ${p} a enviar` : (S.od.ultimoEnvio ? '✔ tudo enviado' : '');
+  $('#estado').innerHTML = `${esc(u ? (siglaDe(u) ? siglaDe(u) + ' · ' : '') + u.nome.split(' ').slice(0, 2).join(' ') : 'sem usuário')}<br>${navigator.onLine ? 'com sinal' : 'sem sinal'}${env ? ' · ' + env : ''}`;
+}
+async function atualizarPendentes() {
+  try {
+    const ev = (await DB.all('eventos')).filter(e => e.dev === S.disp.devId && !e.enviado).length;
+    const fo = (await DB.all('fotos')).filter(f => !f.enviado).length;
+    S.pendentes = ev + fo;
+  } catch { }
+  atualizarCabecalho();
+}
+window.addEventListener('online', () => { atualizarCabecalho(); Sync.tentarAutomatico(); });
+window.addEventListener('offline', atualizarCabecalho);
+
+/* =========================================================
+   Roteamento
+   ========================================================= */
+let saidaPendente = null; // aviso de alterações não salvas no formulário
+async function rotear() {
+  const h = location.hash.replace(/^#/, '') || 'inicio';
+  const [r, arg] = h.split('/');
+  if (saidaPendente && !(await saidaPendente())) { history.replaceState(null, '', saidaPendente.hash); return; }
+  saidaPendente = null; S.vez = (S.vez || 0) + 1;
+  $$('nav.barra a').forEach(a => a.classList.toggle('at', a.dataset.r === r || (r === 'animal' && a.dataset.r === 'lista')));
+  atualizarCabecalho(); window.scrollTo(0, 0);
+  const telas = { inicio: telaInicio, novo: () => telaAnimal(null), animal: () => telaAnimal(decodeURIComponent(arg)), lista: telaLista, sync: telaSync, config: () => telaConfig(arg) };
+  await (telas[r] || telaInicio)();
+}
+window.addEventListener('hashchange', rotear);
+
+/* =========================================================
+   Tela inicial e pendências
+   ========================================================= */
+async function telaInicio() {
+  $('#titulo').textContent = 'Resgate de Fauna';
+  const u = usuario(), el = $('#tela');
+  let h = '';
+  if (!u) {
+    h += `<div class="cartao"><h2>Quem está usando este celular?</h2>
+      <select id="selU">${opcoes(S.cad.equipe.filter(p => p.ativo).map(p => [p.id, `${p.nome} – ${PERFIS[p.perfil]}`]), '')}</select>
+      <button class="btn pri bloco" id="btU">Confirmar</button>
+      <p class="suave">A pessoa é escolhida do cadastro da equipe e fica registrada em cada lançamento.</p></div>`;
+    el.innerHTML = h;
+    $('#btU').onclick = async () => { const v = $('#selU').value; if (!v) return toast('Escolha uma pessoa.'); S.disp.usuarioId = v; await salvarDisp(); rotear(); };
+    return;
+  }
+  const st = situacaoPessoa(u);
+  if (!st.ok) h += `<div class="msg erro"><b>Lançamentos bloqueados para ${esc(u.nome)}:</b> ${esc(st.prob.join('; '))}. Procure o coordenador técnico.</div>`;
+  for (const a of st.alerta) h += `<div class="msg aviso">${esc(a)}</div>`;
+  if (ehCoord()) {
+    const outros = S.cad.equipe.filter(p => p.ativo && p.id !== u.id).map(p => ({ p, s: situacaoPessoa(p) })).filter(x => !x.s.ok || x.s.alerta.length);
+    if (outros.length) h += `<div class="msg aviso"><b>Documentos da equipe:</b><br>${outros.map(x => `${esc(x.p.nome)}: ${esc([...x.s.prob, ...x.s.alerta].join('; '))}`).join('<br>')}</div>`;
+  }
+  if (!siglaDe(u)) h += `<div class="msg erro">${esc(u.nome)} ainda não tem sigla no cadastro da equipe. Sem ela o app não gera o código dos animais. O coordenador técnico define em Ajustes › Equipe.</div>`;
+  if (ehCoordTec()) {
+    const semNum = S.animais.filter(a => !a.anulado && !a.conflito && !a.numCampo).length;
+    if (semNum) h += `<div class="msg info">${semNum} animal(is) ainda sem Nº de campo (ID) da planilha do IAT. Atribua em Ajustes › Dados depois de consolidar os pacotes.</div>`;
+    const mesesSemSaz = [...Array(12)].map((_, i) => i + 1).filter(m => !S.cad.parametros.sazonalidade?.[m]);
+    if (mesesSemSaz.includes(new Date().getMonth() + 1)) h += `<div class="msg aviso">Sazonalidade (seca/úmida) do mês atual não definida. Complete em Ajustes › Listas e limites.</div>`;
+  }
+  const vez = S.vez;
+  const naoEnv = (await DB.all('eventos')).filter(e => !e.enviado && e.dev === S.disp.devId);
+  const fotosNaoEnv = (await DB.all('fotos')).filter(f => !f.enviado).length;
+  if (vez !== S.vez) return; // o usuário já mudou de tela
+  if (naoEnv.length || fotosNaoEnv) h += `<div class="msg info"><b>${naoEnv.length} lançamento(s) e ${fotosNaoEnv} foto(s) ainda não enviados ao OneDrive.</b><br>Estão guardados neste celular. ${S.od.ultimoEnvio ? 'Último envio: ' + fmtDataHora(S.od.ultimoEnvio) + '.' : 'Nenhum envio feito ainda.'}</div>`;
+  if (naoEnv.length && !navigator.onLine) h += `<button class="btn bloco" id="hB" style="margin-bottom:12px">⤓ Sem sinal? Gerar arquivo do dia para o WhatsApp</button>`;
+  if (Persist.estado === false) h += `<div class="msg aviso">O navegador não garantiu armazenamento permanente. Instale o app na tela inicial e envie os dados com frequência.</div>`;
+
+  const pend = S.animais.filter(a => !a.anulado && !DESTINOS_FINAIS.includes(a.destino.tipo)).sort((a, b) => a.dataCaptura.localeCompare(b.dataCaptura));
+  const conf = S.animais.filter(a => a.conflito && !a.anulado);
+  h += `<div class="grade">
+    <a class="btn pri" href="#novo">＋ Nova captura<small>próximo: ${esc(proximoCodigo(hojeISO()) || '—')}</small></a>
+    <a class="btn" href="#lista">☰ Animais<small>${S.animais.filter(a => !a.anulado).length} registros</small></a>
+    <a class="btn" href="#sync">⇅ Enviar<small>${naoEnv.length} pendente(s)</small></a>
+    <a class="btn" href="#config/dados">⤓ Planilha<small>exportar</small></a>
+  </div>`;
+  h += `<div class="cartao" style="margin-top:12px"><h2>Animais sem destino final (${pend.length})</h2>`;
+  h += pend.length ? pend.map(a => itemAnimal(a, `${diasEntre(a.dataCaptura, hojeISO())} dia(s)`)).join('') : '<p class="suave">Nenhuma pendência.</p>';
+  h += '</div>';
+  if (conf.length) h += `<div class="cartao"><h2>Conflitos de numeração (${conf.length})</h2><p class="suave">Mesmo ID lançado em dois aparelhos. O coordenador deve anular um deles ou corrigir.</p>${conf.map(a => itemAnimal(a)).join('')}</div>`;
+  el.innerHTML = h;
+  $('#hB') && ($('#hB').onclick = gerarArquivoDoDia);
+  ligarItens();
+}
+function itemAnimal(a, extra = '') {
+  const e = espR(a);
+  const t = a.anulado ? '<span class="etq anulado">anulado</span>' : a.conflito ? '<span class="etq conf">conflito</span>' : DESTINOS_FINAIS.includes(a.destino.tipo) ? `<span class="etq fim">${esc(DESTINOS[a.destino.tipo])}</span>` : `<span class="etq aberto">${a.destino.tipo === 'atendimento' ? 'em atendimento' : 'sem destino'}</span>`;
+  return `<div class="item" data-id="${esc(a.id)}"><div><b>${esc(rotuloCompleto(a))}</b> · <i>${esc(e?.cientifico || '?')}</i><br><span class="suave">${esc(e?.popular || '')} · ${fmtData(a.dataCaptura)} ${extra ? '· ' + esc(extra) : ''}</span></div>${t}</div>`;
+}
+function ligarItens() { $$('.item[data-id]').forEach(i => i.onclick = () => location.hash = '#animal/' + encodeURIComponent(i.dataset.id)); }
+
+/* =========================================================
+   Lista de animais
+   ========================================================= */
+let filtroLista = { txt: '', tipo: 'todos' };
+async function telaLista() {
+  $('#titulo').textContent = 'Animais';
+  const vez = S.vez;
+  const enviados = new Map(); for (const e of await DB.all('eventos')) if (!e.enviado) enviados.set(e.rid, true);
+  if (vez !== S.vez) return;
+  const el = $('#tela');
+  el.innerHTML = `<div class="cartao"><input id="busca" placeholder="Buscar por ID, espécie, nome popular ou marcação" value="${esc(filtroLista.txt)}">
+    <div class="abas" style="margin-top:10px">${[['todos', 'Todos'], ['abertos', 'Sem destino'], ['finais', 'Finalizados'], ['naoenv', 'Não enviados'], ['anulados', 'Anulados']].map(([v, t]) => `<button data-f="${v}" class="${filtroLista.tipo === v ? 'at' : ''}">${t}</button>`).join('')}</div>
+    <div id="res"></div></div>`;
+  const desenhar = () => {
+    const q = filtroLista.txt.trim().toLowerCase();
+    let l = S.animais.filter(a => {
+      const e = espR(a);
+      if (q && ![rotuloCompleto(a), e.cientifico, e.popular, a.marcacao?.numero].join(' ').toLowerCase().includes(q)) return false;
+      if (filtroLista.tipo === 'anulados') return a.anulado;
+      if (a.anulado) return false;
+      if (filtroLista.tipo === 'abertos') return !DESTINOS_FINAIS.includes(a.destino.tipo);
+      if (filtroLista.tipo === 'finais') return DESTINOS_FINAIS.includes(a.destino.tipo);
+      if (filtroLista.tipo === 'naoenv') return enviados.has(a.id);
+      return true;
+    }).sort((a, b) => (b.dataCaptura + (b.horaCaptura || '') + b.criadoEm).localeCompare(a.dataCaptura + (a.horaCaptura || '') + a.criadoEm));
+    $('#res').innerHTML = l.length ? l.map(a => itemAnimal(a, enviados.has(a.id) ? 'não enviado' : '')).join('') : '<p class="suave">Nenhum registro.</p>';
+    ligarItens();
+  };
+  $('#busca').oninput = e => { filtroLista.txt = e.target.value; desenhar(); };
+  $$('[data-f]').forEach(b => b.onclick = () => { filtroLista.tipo = b.dataset.f; $$('[data-f]').forEach(x => x.classList.toggle('at', x === b)); desenhar(); });
+  desenhar();
+}
+
+/* =========================================================
+   Widgets: ponto (GPS/digitado) e espécie
+   ========================================================= */
+function widgetPonto(cont, inicial, aoMudar) {
+  let ponto = inicial ? { ...inicial } : null, modo = 'gps', vigia = null, tmr = null;
+  const P = S.cad.parametros;
+  const desenhar = () => {
+    const u = ponto ? Geo.paraUTM(ponto.lat, ponto.lon) : null;
+    cont.innerHTML = `
+      <div class="gps"><button type="button" class="btn pri" data-a="gps">📍 Ler GPS</button>
+      <button type="button" class="btn" data-a="dig">✎ Digitar</button></div>
+      <div class="val" style="margin-top:8px">${ponto ? `${ponto.lat.toFixed(6)}, ${ponto.lon.toFixed(6)}<br>UTM ${u.zona}${u.letra} ${u.E} E / ${u.N} N ${ponto.prec ? `· <b style="color:${ponto.prec > P.precisaoGpsM ? 'var(--aviso)' : 'var(--ok)'}">±${Math.round(ponto.prec)} m</b>` : ''} · ${ponto.origem === 'gps' ? 'GPS' : 'digitado'}` : '<span class="suave">Sem coordenada.</span>'}</div>
+      <div data-st class="suave"></div>
+      <div data-dig class="${modo === 'dig' ? '' : 'oculto'}">
+        <div class="abas" style="margin-top:8px"><button type="button" data-fmt="utm" class="at">UTM (SIRGAS 2000)</button><button type="button" data-fmt="gd">Graus decimais</button></div>
+        <div data-utm class="linha"><div>${L('Zona')}<input data-z inputmode="numeric" value="22"></div><div>${L('E (m)')}<input data-e inputmode="numeric"></div><div>${L('N (m)')}<input data-n inputmode="numeric"></div></div>
+        <div data-gd class="linha oculto"><div>${L('Latitude')}<input data-lat inputmode="decimal" placeholder="-25.190000"></div><div>${L('Longitude')}<input data-lon inputmode="decimal" placeholder="-49.310000"></div></div>
+        <button type="button" class="btn bloco" data-a="usar">Usar esta coordenada</button>
+      </div>`;
+    let fmt = 'utm';
+    $$('[data-fmt]', cont).forEach(b => b.onclick = () => { fmt = b.dataset.fmt; $$('[data-fmt]', cont).forEach(x => x.classList.toggle('at', x === b)); $('[data-utm]', cont).classList.toggle('oculto', fmt !== 'utm'); $('[data-gd]', cont).classList.toggle('oculto', fmt !== 'gd'); });
+    $('[data-a=dig]', cont).onclick = () => { modo = modo === 'dig' ? 'gps' : 'dig'; parar(); desenhar(); };
+    $('[data-a=gps]', cont).onclick = iniciarGPS;
+    $('[data-a=usar]', cont).onclick = () => {
+      const n = s => Number(String(s).trim().replace(',', '.'));
+      let lat, lon;
+      if (fmt === 'utm') {
+        const z = n($('[data-z]', cont).value), E = n($('[data-e]', cont).value), N = n($('[data-n]', cont).value);
+        if (!(z >= 1 && z <= 60) || !(E > 100000 && E < 900000) || !(N > 1000000 && N < 10000000)) return toast('Coordenada UTM fora do intervalo válido.');
+        ({ lat, lon } = Geo.deUTM(z, true, E, N));
+      } else {
+        lat = n($('[data-lat]', cont).value); lon = n($('[data-lon]', cont).value);
+        if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180) || !isFinite(lat) || !isFinite(lon)) return toast('Latitude/longitude inválidas.');
+      }
+      ponto = { lat, lon, prec: null, origem: 'digitado', ts: new Date().toISOString() }; modo = 'gps'; desenhar(); aoMudar(ponto);
+    };
+  };
+  const parar = () => { if (vigia !== null) navigator.geolocation.clearWatch(vigia); vigia = null; clearTimeout(tmr); };
+  function iniciarGPS() {
+    if (!navigator.geolocation) return toast('Este aparelho não oferece GPS ao navegador. Digite a coordenada.');
+    parar(); let melhor = null; const st = $('[data-st]', cont); st.textContent = 'Procurando satélites… (funciona sem internet; fique em céu aberto se possível)';
+    const fim = () => { parar(); if (melhor) { ponto = melhor; desenhar(); aoMudar(ponto); } else { $('[data-st]', cont).textContent = 'GPS não respondeu. Tente de novo ou digite a coordenada.'; } };
+    vigia = navigator.geolocation.watchPosition(p => {
+      const c = { lat: p.coords.latitude, lon: p.coords.longitude, prec: p.coords.accuracy, origem: 'gps', ts: new Date(p.timestamp).toISOString() };
+      if (!melhor || c.prec < melhor.prec) melhor = c;
+      st.textContent = `Precisão atual ±${Math.round(c.prec)} m (melhor ±${Math.round(melhor.prec)} m)…`;
+      if (melhor.prec <= 8) fim();
+    }, err => { st.textContent = err.code === 1 ? 'Permissão de localização negada. Libere a localização para este app nas configurações do celular.' : 'Erro de GPS: ' + err.message; }, { enableHighAccuracy: true, maximumAge: 0, timeout: 60000 });
+    tmr = setTimeout(fim, 25000);
+  }
+  desenhar();
+  return { valor: () => ponto, parar };
+}
+
+function widgetEspecie(cont, inicialId, aoMudar) {
+  let sel = inicialId;
+  const desenhar = () => {
+    const e = especie(sel);
+    cont.innerHTML = e ? `<div class="msg ok" style="display:flex;justify-content:space-between;gap:8px;align-items:center"><div><b><i>${esc(e.cientifico)}</i></b> – ${esc(e.popular)}<br><span class="suave">${esc(e.grupo)} · BR: ${esc(e.ameacaBR || '—')} · PR: ${esc(e.ameacaPR || '—')} · IUCN: ${esc(e.iucn || '—')}</span></div><button type="button" class="btn" data-tr>Trocar</button></div>`
+      : `<input data-q placeholder="Digite parte do nome científico ou popular" autocomplete="off"><div data-r></div>`;
+    if (e) { $('[data-tr]', cont).onclick = () => { sel = ''; aoMudar(''); desenhar(); $('[data-q]', cont).focus(); }; return; }
+    const q = $('[data-q]', cont), r = $('[data-r]', cont);
+    q.oninput = () => {
+      const t = q.value.trim().toLowerCase(); if (t.length < 2) { r.innerHTML = ''; return; }
+      const l = S.cad.especies.filter(x => (x.cientifico + ' ' + x.popular).toLowerCase().includes(t)).slice(0, 12);
+      r.innerHTML = l.length ? l.map(x => `<div class="item" data-e="${esc(x.id)}"><div><i>${esc(x.cientifico)}</i><br><span class="suave">${esc(x.popular)} · ${esc(x.grupo)}</span></div></div>`).join('') : '<p class="suave">Nenhuma espécie encontrada. Se faltar na lista, o coordenador técnico inclui em Ajustes › Espécies.</p>';
+      $$('[data-e]', r).forEach(i => i.onclick = () => { sel = i.dataset.e; aoMudar(sel); desenhar(); });
+    };
+  };
+  desenhar();
+}
+
+/* =========================================================
+   Formulário do animal (captura, destino e soltura)
+   ========================================================= */
+function lerCaminho(o, c) { return c.split('.').reduce((x, k) => x?.[k], o); }
+function gravarCaminho(o, c, v) { const ks = c.split('.'); let x = o; for (const k of ks.slice(0, -1)) x = x[k] ??= {}; x[ks.at(-1)] = v; }
+
+async function comprimirFoto(arq, max = 1600, q = 0.8) {
+  const url = URL.createObjectURL(arq);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas'); cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    return await new Promise(res => cv.toBlob(res, 'image/jpeg', q));
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function telaAnimal(id) {
+  const u = usuario(), el = $('#tela');
+  if (!u) { location.hash = '#inicio'; return; }
+  const original = id ? S.animais.find(a => a.id === id) : null;
+  if (id && !original) { el.innerHTML = `<div class="msg erro">Registro ${esc(id)} não encontrado neste celular.</div>`; return; }
+  if (!original) {
+    const st = situacaoPessoa(u);
+    if (!st.ok) { el.innerHTML = `<div class="msg erro">Lançamento bloqueado para ${esc(u.nome)}: ${esc(st.prob.join('; '))}.</div>`; return; }
+    if (!siglaDe(u)) { el.innerHTML = `<div class="msg erro">${esc(u.nome)} ainda não tem sigla no cadastro da equipe. O coordenador técnico define em Ajustes › Equipe.</div>`; return; }
+  }
+  const r = original ? clone(original) : novoRegistro();
+  r.atendimento ??= { dataEntrada: '' };
+  const fotosNovas = [];
+  $('#titulo').textContent = original ? rotulo(original) : 'Nova captura';
+  const C = S.cad, hoje = hojeISO();
+  const equipeOps = (data, filtro = () => true) => C.equipe.filter(p => p.ativo && filtro(p)).map(p => { const s = situacaoPessoa(p, data || hoje); return [p.id, p.nome + (s.ok ? '' : ' (irregular)'), !s.ok]; });
+  const frentes = C.areas.filter(a => a.tipo === 'supressao' && a.ativo !== false), solts = C.areas.filter(a => a.tipo === 'soltura' && a.ativo !== false);
+  const campo = (k, rot, tipo = 'text', ob = true, extra = '') => `${L(rot, ob)}<input data-k="${k}" type="${tipo}" value="${esc(lerCaminho(r, k) ?? '')}" ${extra}>`;
+  const sel = (k, rot, ops, ob = true) => `${L(rot, ob)}<select data-k="${k}">${opcoes(ops, lerCaminho(r, k))}</select>`;
+
+  let h = '';
+  if (original?.anulado) h += `<div class="msg erro">Registro anulado. Mantido apenas para histórico.</div>`;
+  if (original?.conflito) h += `<div class="msg erro">Conflito de numeração: este ID também foi lançado em outro aparelho. Confira com a equipe e anule o registro errado.</div>`;
+  if (!original) h += `<div class="msg info">Código deste animal: <b id="codPrev">${esc(proximoCodigo(r.dataCaptura))}</b>. Use-o na etiqueta do saco ou da caixa. O Nº de campo (ID) da planilha do IAT é dado na consolidação.</div>`;
+  else h += `<div class="msg info">Código: <b>${esc(original.id)}</b> · Nº de campo (IAT): <b>${original.numCampo ? 'ID ' + padID(original.numCampo) : 'ainda não atribuído'}</b></div>`;
+  h += `<div id="errosForm"></div>
+  <div class="cartao"><h2>Captura</h2>
+    <div class="linha"><div>${campo('dataCaptura', 'Data', 'date', true, `max="${hoje}"`)}</div><div>${campo('horaCaptura', 'Hora', 'time', false)}</div></div>
+    ${sel('coletorId', 'Coletor', equipeOps(r.dataCaptura))}
+    ${frentes.length ? sel('frenteId', 'Frente de supressão', frentes.map(a => [a.id, a.nome + (a.etapa ? ` (${a.etapa})` : '')])) : '<p class="msg aviso">Nenhum polígono de frente de supressão cadastrado: a conferência do ponto de captura fica desligada.</p>'}
+    ${L('Coordenada de captura', true)}<div id="wCap"></div>
+    ${sel('campanha', 'Campanha / fase', C.listas.campanhas)}
+    <div class="linha"><div>${sel('metodoTipo', 'Método', ['Direto', 'Indireto'])}</div><div>${sel('tipoRegistro', 'Tipo de registro', ['Primário', 'Secundário'])}</div></div>
+    ${sel('metodo', 'Metodologia empregada', C.listas.metodologias)}
+    ${sel('fitofisionomia', 'Fitofisionomia', C.listas.fitofisionomias)}
+  </div>
+  <div class="cartao"><h2>Animal</h2>
+    ${L('Espécie', true)}<div id="wEsp"></div>
+    ${sel('condicao', 'Condição na captura', C.listas.condicoes)}
+    <div class="linha"><div>${sel('sexo', 'Sexo', ['Macho', 'Fêmea', 'Indeterminado', 'Não avaliado'])}</div><div>${sel('faixaEtaria', 'Faixa etária', ['Adulto', 'Jovem', 'Filhote', 'Ovo', 'Não avaliado'])}</div></div>
+    <div class="linha"><div>${campo('pesoG', 'Peso (g)', 'number', false, 'inputmode="decimal" step="any" min="0"')}</div><div>${campo('comprimentoMm', 'Comprimento (mm)', 'number', false, 'inputmode="decimal" step="any" min="0"')}</div></div>
+    <div class="linha"><div>${sel('marcacao.tipo', 'Marcação', C.listas.marcacoes)}</div><div>${campo('marcacao.numero', 'Nº / código', 'text', false)}</div></div>
+    ${L('Fotos')}<div class="gps"><label class="btn" style="margin:0">📷 Câmera<input id="fCam" type="file" accept="image/*" capture="environment" class="oculto"></label><label class="btn" style="margin:0">🖼 Galeria<input id="fGal" type="file" accept="image/*" multiple class="oculto"></label></div>
+    <div class="fotos" id="fotos"></div>
+    ${L('Observações')}<textarea data-k="obs">${esc(r.obs)}</textarea>
+  </div>
+  <div class="cartao"><h2>Destino</h2>
+    ${sel('destino.tipo', 'Destino', Object.entries(DESTINOS))}
+    <div data-dest="atendimento">${campo('atendimento.dataEntrada', 'Entrada no CETAS', 'date', true, `max="${hoje}"`)}<p class="suave">A ficha clínica entra na Etapa 2. O animal continua na lista de pendências até receber um destino final.</p></div>
+    <div data-dest="soltura obito eutanasia encaminhamento">${campo('destino.data', 'Data do destino', 'date', true, `max="${hoje}"`)}</div>
+    <div data-dest="soltura">
+      ${sel('soltura.areaId', 'Área de soltura', solts.map(a => [a.id, a.nome]))}
+      ${L('Coordenada da soltura', true)}<div id="wSol"></div><div id="proxSol"></div>
+      ${sel('soltura.responsavelId', 'Responsável pela soltura', equipeOps(r.destino.data))}
+    </div>
+    <div data-dest="obito">${campo('obito.causa', 'Causa provável do óbito')}</div>
+    <div data-dest="eutanasia">
+      ${C.listas.metodosEutanasia?.length ? sel('eutanasia.metodo', 'Método', C.listas.metodosEutanasia) : campo('eutanasia.metodo', 'Método')}
+      ${L('Motivo', true)}<textarea data-k="eutanasia.motivo">${esc(r.eutanasia.motivo)}</textarea>
+      ${sel('eutanasia.responsavelId', 'Veterinário responsável', equipeOps(r.destino.data, p => p.perfil === 'vet'))}
+    </div>
+    <div data-dest="obito eutanasia">
+      <label class="chk"><input type="checkbox" data-k="colecao.destinado" ${r.colecao.destinado ? 'checked' : ''}> Material destinado a coleção científica</label>
+      <div data-col>${sel('colecao.instituicao', 'Instituição', C.listas.instituicoes)}
+      <div class="linha"><div>${campo('colecao.tombo', 'Nº de tombo', 'text', false)}</div><div>${campo('colecao.dataEntrega', 'Data de entrega', 'date', false)}</div></div>
+      <p class="suave">O tombo pode ser lançado depois, quando a instituição informar.</p></div>
+    </div>
+    <div data-dest="encaminhamento">${campo('encaminhamento.instituicao', 'Instituição de destino')}${L('Motivo', true)}<textarea data-k="encaminhamento.motivo">${esc(r.encaminhamento.motivo)}</textarea></div>
+  </div>
+  ${original?.avisos?.length ? `<div class="cartao"><h2>Avisos justificados</h2>${original.avisos.map(a => `<div class="msg aviso">${esc(a.texto)}<br><b>Justificativa:</b> ${esc(a.justificativa)}</div>`).join('')}</div>` : ''}
+  ${original?.anulado ? '' : `<button class="btn pri bloco" id="btSalvar">💾 Salvar neste celular</button>`}
+  ${original && ehCoord() && !original.anulado ? `<button class="btn perigo bloco" id="btAnular">Anular registro</button>` : ''}
+  ${original ? `<div class="cartao" style="margin-top:12px"><h2>Histórico</h2><div id="hist"></div></div>` : ''}`;
+  el.innerHTML = h;
+
+  // widgets
+  const wCap = widgetPonto($('#wCap'), r.captura, p => r.captura = p);
+  const wSol = widgetPonto($('#wSol'), r.soltura.ponto, p => { r.soltura.ponto = p; mostrarProximas(); });
+  widgetEspecie($('#wEsp'), r.especieId, v => { r.especieId = v; mostrarProximas(); });
+  function mostrarProximas() {
+    const box = $('#proxSol'); if (!box) return;
+    if (!r.soltura.ponto || !r.especieId) { box.innerHTML = ''; return; }
+    const lerDoForm = lerForm(); const prox = solturasProximas(lerDoForm);
+    const todas = S.animais.filter(a => a.id !== r.id && !a.anulado && a.especieId === r.especieId && a.destino.tipo === 'soltura' && a.soltura.ponto).length;
+    box.innerHTML = prox.length ? `<div class="msg aviso">A menos de ${C.parametros.espacamentoSolturaM} m: ${prox.map(p => `${rotulo(p.a)} (${Math.round(p.d)} m)`).join(', ')}</div>` : `<p class="suave">${todas} soltura(s) anterior(es) desta espécie; nenhuma a menos de ${C.parametros.espacamentoSolturaM} m.</p>`;
+  }
+  // mostrar/ocultar blocos do destino
+  const atualizarDestino = () => {
+    const t = $('[data-k="destino.tipo"]').value;
+    $$('[data-dest]').forEach(d => d.classList.toggle('oculto', !d.dataset.dest.split(' ').includes(t)));
+    const col = $('[data-k="colecao.destinado"]'); $('[data-col]').classList.toggle('oculto', !col.checked);
+  };
+  $('[data-k="destino.tipo"]').onchange = atualizarDestino; $('[data-k="colecao.destinado"]').onchange = atualizarDestino; atualizarDestino();
+  if (!original) $('[data-k="dataCaptura"]').addEventListener('change', e => { const c = proximoCodigo(e.target.value); if (c) $('#codPrev').textContent = c; });
+  $('[data-k="marcacao.tipo"]').addEventListener('change', e => { if (e.target.value === 'Sem marcação') $('[data-k="marcacao.numero"]').value = ''; });
+
+  // fotos
+  const fotosBox = $('#fotos');
+  const desenharFotos = async () => {
+    const salvas = original ? await DB.byIndex('fotos', 'rid', original.id) : [];
+    fotosBox.innerHTML = '';
+    for (const f of [...salvas, ...fotosNovas]) { const i = document.createElement('img'); i.src = URL.createObjectURL(f.blob); i.title = f.uid; fotosBox.appendChild(i); }
+  };
+  const addFotos = async e => {
+    for (const arq of e.target.files) { try { fotosNovas.push({ uid: `${S.disp.devId}-F${Date.now().toString(36)}${uidAleatorio(3)}`, blob: await comprimirFoto(arq), ts: new Date().toISOString() }); } catch { toast('Não foi possível ler uma das fotos.'); } }
+    e.target.value = ''; desenharFotos();
+  };
+  $('#fCam').onchange = addFotos; $('#fGal').onchange = addFotos; desenharFotos();
+
+  function lerForm() {
+    const x = clone(r);
+    x.captura = wCap.valor(); x.soltura.ponto = wSol.valor();
+    $$('[data-k]').forEach(i => {
+      let v = i.type === 'checkbox' ? i.checked : i.value;
+      if (i.type === 'number') v = v === '' ? '' : Number(v);
+      gravarCaminho(x, i.dataset.k, v);
+    });
+    if (x.marcacao.tipo === 'Sem marcação') x.marcacao.numero = '';
+    if (!x.colecao.destinado) x.colecao = { destinado: false, tombo: '', instituicao: '', dataEntrega: '' };
+    return x;
+  }
+  const inicial = JSON.stringify(lerForm());
+  saidaPendente = async () => (JSON.stringify(lerForm()) === inicial && !fotosNovas.length) ? true : confirmar('Há dados não salvos neste formulário. Sair mesmo assim?', 'Sair sem salvar');
+  saidaPendente.hash = location.hash;
+
+  if (original) desenharHistorico(original.id);
+
+  $('#btAnular') && ($('#btAnular').onclick = async () => {
+    let motivo = '';
+    const ok = await dialogo(`<h3>Anular ${esc(rotuloCompleto(original))}</h3><p>O registro não é apagado: fica marcado como anulado, com o motivo, e sai da planilha.</p>${L('Motivo', true)}<textarea id="mAn"></textarea>`,
+      [{ t: 'Cancelar', v: false }, { t: 'Anular', v: true, perigo: true, antes: () => { motivo = $('#mAn').value.trim(); if (motivo.length < 5) { toast('Escreva o motivo.'); return false; } } }]);
+    if (!ok) return;
+    const snap = { ...clone(original), anulado: true, atualizadoEm: new Date().toISOString(), atualizadoPor: u.id };
+    await registrarEvento({ tipo: 'anular', rid: original.id, snap, antes: original, mud: [{ campo: 'anulado', rotulo: 'Anulado', de: false, para: true }], motivo });
+    saidaPendente = null; toast(`${rotulo(original)} anulado.`); Sync.tentarAutomatico(); rotear();
+  });
+
+  $('#btSalvar') && ($('#btSalvar').onclick = async () => {
+    const x = lerForm();
+    const { erros, avisos } = validar(x);
+    if (erros.length) {
+      $('#errosForm').innerHTML = `<div class="msg erro"><b>Não é possível salvar:</b><ul style="margin:6px 0 0;padding-left:18px">${erros.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>`;
+      $("#errosForm").scrollIntoView({ block: "center" }); return;
+    }
+    $('#errosForm').innerHTML = '';
+    const mud = original ? diferencas(original, x) : [];
+    if (original && !mud.length && !fotosNovas.length) return toast('Nada mudou.');
+    const corr = mud.filter(m => m.preenchido);
+    const anteriores = new Map((original?.avisos || []).map(a => [a.cod, a.justificativa]));
+    let motivo = '';
+    if (avisos.length || corr.length) {
+      const html = `${avisos.length ? `<h3>Confira antes de salvar</h3><p class="suave">Estes pontos são improváveis. Se estiverem certos, justifique; se não, volte e corrija.</p>` +
+        avisos.map((a, i) => `<div class="msg aviso">${esc(a.texto)}</div><textarea data-j="${i}" placeholder="Justificativa">${esc(anteriores.get(a.cod) || '')}</textarea>`).join('') : ''}
+        ${corr.length ? `<h3>Correção de dados já lançados</h3><table>${corr.map(m => `<tr><td>${esc(m.rotulo)}</td><td>${esc(valorLegivel(m.campo, m.de))} → <b>${esc(valorLegivel(m.campo, m.para))}</b></td></tr>`).join('')}</table>${L('Motivo da correção', true)}<textarea id="mCor"></textarea>` : ''}`;
+      const ok = await dialogo(html, [{ t: 'Voltar e corrigir', v: false }, {
+        t: 'Salvar', v: true, pri: true, antes: () => {
+          for (const t of $$('[data-j]', $('#dlg'))) if (t.value.trim().length < 5) { toast('Escreva a justificativa de cada aviso.'); t.focus(); return false; }
+          if (corr.length && $('#mCor').value.trim().length < 5) { toast('Escreva o motivo da correção.'); $('#mCor').focus(); return false; }
+        }
+      }]);
+      if (!ok) return;
+      $$('[data-j]', $('#dlg')).forEach(t => avisos[Number(t.dataset.j)].justificativa = t.value.trim());
+      motivo = corr.length ? $('#mCor').value.trim() : '';
+    }
+    try {
+      const agora = new Date().toISOString();
+      if (!original) { S.disp.ultimo = { campanha: x.campanha, frenteId: x.frenteId, metodo: x.metodo, fitofisionomia: x.fitofisionomia }; x.id = await reservarCodigo(x.dataCaptura); x.dev = S.disp.devId; x.criadoEm = agora; x.criadoPor = u.id; x.criadoPorNome = u.nome; }
+      x.atualizadoEm = agora; x.atualizadoPor = u.id;
+      for (const f of fotosNovas) { await DB.put('fotos', { uid: f.uid, rid: x.id, blob: f.blob, ts: f.ts, enviado: false }); x.fotos.push(f.uid); }
+      x.avisos = avisos.map(a => ({ ...a, por: u.id, em: agora }));
+      x._ref = refsDe(x);
+      const mud2 = original ? diferencas(original, x).map(({ campo, rotulo, de, para }) => ({ campo, rotulo, de, para })) : [];
+      await registrarEvento({ tipo: original ? 'alterar' : 'criar', rid: x.id, snap: x, antes: original, mud: mud2, motivo, avisos: x.avisos });
+      wCap.parar(); wSol.parar(); saidaPendente = null;
+      Sync.tentarAutomatico();
+      if (!original) await dialogo(`<p style="text-align:center">Registro salvo neste celular.</p><p style="text-align:center;font-size:34px;font-weight:700;margin:8px 0;color:var(--verde);letter-spacing:1px">${esc(x.id)}</p><p style="text-align:center" class="suave">Escreva este número na etiqueta do saco ou da caixa.</p>`);
+      else toast(`${rotulo(x)} atualizado.`);
+      location.hash = '#animal/' + encodeURIComponent(x.id);
+      if (original) rotear();
+    } catch (e) { dialogo(`<div class="msg erro">${esc(e.message)}</div>`); }
+  });
+}
+
+async function desenharHistorico(rid) {
+  const evs = (await DB.byIndex('eventos', 'rid', rid)).sort((a, b) => a.ts.localeCompare(b.ts));
+  const nomes = { criar: 'Cadastro', alterar: 'Alteração', anular: 'Anulação' };
+  if (!$('#hist')) return;
+  $('#hist').innerHTML = evs.map(e => `<div class="hist"><b>${nomes[e.tipo] || e.tipo}</b> · ${fmtDataHora(e.ts)} · ${esc(e.porNome || e.por)} <span class="suave">(${esc(e.devNome || e.dev)}${e.enviado ? '' : ', não enviado'})</span>
+    ${e.mud?.length ? `<br>${e.mud.map(m => `${esc(m.rotulo)}: ${esc(valorLegivel(m.campo, m.de))} → ${esc(valorLegivel(m.campo, m.para))}`).join('<br>')}` : ''}
+    ${e.motivo ? `<br><b>Motivo:</b> ${esc(e.motivo)}` : ''}</div>`).join('');
+}
+
+/* =========================================================
+   Ajustes e cadastros
+   ========================================================= */
+let abaConfig = 'aparelho';
+async function telaConfig(arg) {
+  if (arg) abaConfig = arg;
+  $('#titulo').textContent = 'Ajustes';
+  const abas = [['aparelho', 'Aparelho'], ['equipe', 'Equipe'], ['especies', 'Espécies'], ['areas', 'Áreas'], ['listas', 'Listas e limites'], ['dados', 'Dados']];
+  $('#tela').innerHTML = `<div class="abas">${abas.map(([v, t]) => `<button data-aba="${v}" class="${abaConfig === v ? 'at' : ''}">${t}</button>`).join('')}</div><div id="conteudo"></div>`;
+  $$('[data-aba]').forEach(b => b.onclick = () => { abaConfig = b.dataset.aba; history.replaceState(null, '', '#config/' + abaConfig); telaConfig(); });
+  const f = { aparelho: cfgAparelho, equipe: cfgEquipe, especies: cfgEspecies, areas: cfgAreas, listas: cfgListas, dados: cfgDados }[abaConfig] || cfgAparelho;
+  await f($('#conteudo'));
+}
+const avisoSoCoord = () => ehCoordTec() ? '' : `<div class="msg info">Somente o coordenador técnico altera os cadastros. Os cadastros chegam a este celular pelo OneDrive (aba Envio) ou por arquivo.</div>`;
+
+async function cfgAparelho(el) {
+  const vez = S.vez;
+  const est = navigator.storage?.estimate ? await navigator.storage.estimate().catch(() => null) : null;
+  if (vez !== S.vez || !el.isConnected) return;
+  el.innerHTML = `<div class="cartao"><h2>Usuário deste celular</h2>
+    <select id="cU">${opcoes(S.cad.equipe.filter(p => p.ativo).map(p => [p.id, `${p.nome} – ${PERFIS[p.perfil]}`]), S.disp.usuarioId)}</select>
+    <button class="btn bloco" id="cUs">Trocar usuário</button></div>
+  <div class="cartao"><h2>Identificação do aparelho</h2>
+    ${L('Nome do aparelho')}<input id="cN" value="${esc(S.disp.nome)}" placeholder="ex.: Celular da equipe 1">
+    <p class="suave">Código interno: <b>${esc(S.disp.devId)}</b> · ${S.disp.seq || 0} lançamento(s) feitos aqui</p>
+    <button class="btn bloco" id="cNs">Salvar nome</button></div>
+  <div class="cartao"><h2>Código dos animais</h2>
+    <p>Próximo código neste celular: <b>${esc(proximoCodigo(hojeISO()) || 'defina a sigla do usuário')}</b></p>
+    <p class="suave">Formato: SIGLA-DDMMAA-NN (sigla de quem lança, data da captura e sequência do dia). É gerado no celular, sem sinal, e não se repete entre pessoas. O Nº de campo contínuo da planilha do IAT (ID 212, ID 213…) é dado pelo coordenador técnico na consolidação.</p>
+  </div>
+  <div class="cartao"><h2>Segurança dos dados neste celular</h2>
+    <p>Armazenamento permanente: <b>${Persist.estado === true ? 'garantido' : Persist.estado === false ? 'NÃO garantido' : 'não informado pelo navegador'}</b>${est ? ` · em uso: ${(est.usage / 1048576).toFixed(1)} MB` : ''}</p>
+    <p class="suave">No iPhone, abra pelo Safari e use Compartilhar › Adicionar à Tela de Início. No Android, use o menu do Chrome › Instalar app. Sempre abra pelo ícone instalado: é lá que os dados ficam guardados.</p>
+    <p class="suave">Versão do app: ${VERSAO_APP}</p></div>`;
+  $('#cUs').onclick = async () => { const v = $('#cU').value; if (!v) return; S.disp.usuarioId = v; await salvarDisp(); atualizarCabecalho(); toast('Usuário trocado.'); telaConfig(); };
+  $('#cNs').onclick = async () => { S.disp.nome = $('#cN').value.trim(); await salvarDisp(); atualizarCabecalho(); toast('Nome salvo.'); };
+}
+
+function dlgPessoa(p) {
+  const n = p ? clone(p) : { id: 'P' + Date.now().toString(36), nome: '', sigla: '', funcao: '', conselho: '', registro: '', ctfValidade: '', artValidade: '', naAA: false, perfil: 'campo', ativo: true };
+  const html = `<h3>${p ? 'Editar' : 'Nova'} pessoa</h3>
+    ${L('Nome completo', true)}<input id="pN" value="${esc(n.nome)}">
+    ${L('Sigla (2 ou 3 letras, única – vai no código dos animais)', true)}<input id="pS" value="${esc(n.sigla || '')}" maxlength="3" autocapitalize="characters" style="text-transform:uppercase">
+    ${L('Função')}<input id="pF" value="${esc(n.funcao)}">
+    <div class="linha"><div>${L('Conselho')}<select id="pC">${opcoes(['CRBio', 'CRMV', 'Outro', 'Nenhum'], n.conselho)}</select></div><div>${L('Nº do registro')}<input id="pR" value="${esc(n.registro)}"></div></div>
+    <div class="linha"><div>${L('Validade do certificado CTF')}<input id="pCtf" type="date" value="${esc(n.ctfValidade)}"></div><div>${L('Validade da ART')}<input id="pArt" type="date" value="${esc(n.artValidade)}"></div></div>
+    <label class="chk"><input id="pAA" type="checkbox" ${n.naAA ? 'checked' : ''}> Incluído(a) na Autorização Ambiental</label>
+    ${L('Perfil de acesso')}<select id="pP">${opcoes(Object.entries(PERFIS), n.perfil, '')}</select>
+    <label class="chk"><input id="pAt" type="checkbox" ${n.ativo ? 'checked' : ''}> Ativo(a) na equipe</label>`;
+  return dialogo(html, [{ t: 'Cancelar', v: null }, {
+    t: 'Salvar', pri: true, v: n, antes: () => {
+      n.nome = $('#pN').value.trim().replace(/\s+/g, ' ');
+      if (n.nome.split(' ').length < 2) { toast('Use o nome completo (nome e sobrenome).'); return false; }
+      const dup = S.cad.equipe.find(x => x.id !== n.id && x.nome.toLowerCase() === n.nome.toLowerCase()); if (dup) { toast('Já existe uma pessoa com esse nome.'); return false; }
+      n.sigla = $('#pS').value.trim().toUpperCase();
+      if (!/^[A-Z]{2,3}$/.test(n.sigla)) { toast('Sigla com 2 ou 3 letras, sem acento.'); return false; }
+      const ds = S.cad.equipe.find(x => x.id !== n.id && (x.sigla || '').toUpperCase() === n.sigla); if (ds) { toast(`A sigla ${n.sigla} já é de ${ds.nome}.`); return false; }
+      Object.assign(n, { funcao: $('#pF').value.trim(), conselho: $('#pC').value, registro: $('#pR').value.trim(), ctfValidade: $('#pCtf').value, artValidade: $('#pArt').value, naAA: $('#pAA').checked, perfil: $('#pP').value, ativo: $('#pAt').checked });
+      if (n.perfil === 'vet' && (n.conselho !== 'CRMV' || !n.registro)) { toast('Veterinário precisa de CRMV e número.'); return false; }
+    }
+  }]);
+}
+async function cfgEquipe(el) {
+  el.innerHTML = avisoSoCoord() + `<div class="cartao"><h2>Equipe (${S.cad.equipe.length})</h2>${S.cad.equipe.map(p => {
+    const s = situacaoPessoa(p);
+    return `<div class="item" data-p="${esc(p.id)}"><div><b>${esc(p.nome)}</b> ${p.sigla ? `<span class="etq">${esc(p.sigla)}</span>` : '<span class="etq conf">sem sigla</span>'}<br><span class="suave">${esc(PERFIS[p.perfil])} · ${esc(p.conselho)} ${esc(p.registro)} · CTF ${fmtData(p.ctfValidade) || '—'} · ART ${fmtData(p.artValidade) || '—'}</span></div>
+      <span class="etq ${!p.ativo ? 'anulado' : s.ok ? (s.alerta.length ? 'aberto' : 'fim') : 'conf'}">${!p.ativo ? 'inativo' : s.ok ? (s.alerta.length ? 'a vencer' : 'regular') : 'irregular'}</span></div>`;
+  }).join('')}${ehCoordTec() ? '<button class="btn pri bloco" id="pNovo">＋ Adicionar pessoa</button>' : ''}</div>`;
+  if (!ehCoordTec()) return;
+  $('#pNovo').onclick = async () => { const n = await dlgPessoa(); if (n) { S.cad.equipe.push(n); await salvarCad(); telaConfig(); } };
+  $$('[data-p]').forEach(i => i.onclick = async () => { const p = pessoa(i.dataset.p); const n = await dlgPessoa(p); if (n) { Object.assign(p, n); await salvarCad(); telaConfig(); } });
+}
+
+async function cfgEspecies(el) {
+  el.innerHTML = avisoSoCoord() + `<div class="cartao"><h2>Espécies (${S.cad.especies.length})</h2>
+    <input id="eQ" placeholder="Buscar">
+    <div id="eL"></div>
+    ${ehCoordTec() ? `<button class="btn pri bloco" id="eNova">＋ Adicionar espécie</button>
+    <label class="btn bloco">Importar lista (CSV)<input id="eCsv" type="file" accept=".csv,text/csv" class="oculto"></label>
+    <p class="suave">Colunas do CSV, nesta ordem: nome científico; nome popular; grupo (Anfíbios, Répteis, Aves, Mamíferos…); status nacional; status estadual (PR); IUCN; nativa/exótica. A primeira linha (cabeçalho) é ignorada. Espécies já existentes são atualizadas pelo nome científico.</p>` : ''}</div>`;
+  const des = () => {
+    const q = $('#eQ').value.toLowerCase();
+    const l = S.cad.especies.filter(e => (e.cientifico + ' ' + e.popular).toLowerCase().includes(q)).sort((a, b) => a.cientifico.localeCompare(b.cientifico));
+    $('#eL').innerHTML = l.slice(0, 200).map(e => `<div class="item" data-e="${esc(e.id)}"><div><i>${esc(e.cientifico)}</i><br><span class="suave">${esc(e.popular)} · ${esc(e.grupo)} · ${esc(e.origem || '')} · BR ${esc(e.ameacaBR || '—')} · PR ${esc(e.ameacaPR || '—')} · IUCN ${esc(e.iucn || '—')}</span></div></div>`).join('') + (l.length > 200 ? `<p class="suave">… e mais ${l.length - 200}. Refine a busca.</p>` : '');
+    if (ehCoordTec()) $$('[data-e]').forEach(i => i.onclick = () => editarEsp(especie(i.dataset.e)));
+  };
+  $('#eQ').oninput = des; des();
+  if (!ehCoordTec()) return;
+  async function editarEsp(e) {
+    const n = e ? clone(e) : { id: 'E' + Date.now().toString(36), cientifico: '', popular: '', grupo: '', origem: 'Nativa', ameacaBR: '', ameacaPR: '', iucn: '' };
+    const ok = await dialogo(`<h3>${e ? 'Editar' : 'Nova'} espécie</h3>${L('Nome científico', true)}<input id="xC" value="${esc(n.cientifico)}">${L('Nome popular')}<input id="xP" value="${esc(n.popular)}">
+      <div class="linha"><div>${L('Grupo', true)}<select id="xG">${opcoes(GRUPOS, n.grupo)}</select></div><div>${L('Nativa/Exótica', true)}<select id="xO">${opcoes(['Nativa', 'Exótica'], n.origem, '')}</select></div></div>
+      <div class="linha"><div>${L('Status nacional')}<input id="xB" value="${esc(n.ameacaBR)}"></div><div>${L('Status PR')}<input id="xR" value="${esc(n.ameacaPR)}"></div><div>${L('IUCN')}<input id="xI" value="${esc(n.iucn)}"></div></div>`,
+      [{ t: 'Cancelar', v: false }, { t: 'Salvar', v: true, pri: true, antes: () => { if (!$('#xC').value.trim() || !$('#xG').value) { toast('Nome científico e grupo são obrigatórios.'); return false; } Object.assign(n, { cientifico: $('#xC').value.trim().replace(/\s+/g, ' '), popular: $('#xP').value.trim(), grupo: $('#xG').value, origem: $('#xO').value, ameacaBR: $('#xB').value.trim(), ameacaPR: $('#xR').value.trim(), iucn: $('#xI').value.trim() }); } }]);
+    if (!ok) return;
+    if (!e && S.cad.especies.some(x => x.cientifico.toLowerCase() === n.cientifico.toLowerCase())) return toast('Essa espécie já está na lista.');
+    if (e) Object.assign(e, n); else S.cad.especies.push(n);
+    await salvarCad(); telaConfig();
+  }
+  $('#eNova').onclick = () => editarEsp(null);
+  $('#eCsv').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    const rows = lerCSV(await f.text()).slice(1); let novas = 0, atual = 0;
+    for (const [c, p, g, b, r, i, o] of rows) {
+      const cientifico = (c || '').trim().replace(/\s+/g, ' '); if (!cientifico) continue;
+      const ex = S.cad.especies.find(x => x.cientifico.toLowerCase() === cientifico.toLowerCase());
+      const dados = { cientifico, popular: (p || '').trim(), grupo: (g || '').trim(), origem: /ex[oó]t/i.test(o || '') ? 'Exótica' : 'Nativa', ameacaBR: (b || '').trim(), ameacaPR: (r || '').trim(), iucn: (i || '').trim() };
+      if (ex) { Object.assign(ex, dados); atual++; } else { S.cad.especies.push({ id: 'E' + Date.now().toString(36) + novas, ...dados }); novas++; }
+    }
+    await salvarCad(); toast(`${novas} nova(s), ${atual} atualizada(s).`); telaConfig();
+  };
+}
+
+async function cfgAreas(el) {
+  el.innerHTML = avisoSoCoord() + `<div class="cartao"><h2>Áreas (${S.cad.areas.length})</h2>
+    ${S.cad.areas.map(a => `<div class="item" data-a="${esc(a.id)}"><div><b>${esc(a.nome)}</b><br><span class="suave">${esc(TIPOS_AREA[a.tipo])}${a.etapa ? ' · ' + esc(a.etapa) : ''} · ${a.poligonos.length} polígono(s)</span></div><span class="etq ${a.ativo === false ? 'anulado' : 'fim'}">${a.ativo === false ? 'inativa' : 'ativa'}</span></div>`).join('') || '<p class="suave">Nenhuma área cadastrada.</p>'}
+    ${ehCoordTec() ? `<h3>Importar polígonos (KML ou KMZ do Google Earth)</h3>
+      ${L('Tipo das áreas do arquivo')}<select id="aT">${opcoes(Object.entries(TIPOS_AREA), 'supressao', '')}</select>
+      ${L('Etapa (opcional)')}<input id="aE" placeholder="ex.: Etapa 2">
+      <label class="btn pri bloco">Escolher arquivo KML/KMZ<input id="aF" type="file" accept=".kml,.kmz" class="oculto"></label>
+      <p class="suave">Cada polígono (Placemark) do arquivo vira uma área, com o nome que tem no Google Earth. Toque em uma área para ativar/desativar ou renomear.</p>` : ''}</div>`;
+  if (!ehCoordTec()) return;
+  $('#aF').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    try {
+      const txt = /\.kmz$/i.test(f.name) ? await Geo.lerKMZ(await f.arrayBuffer()) : await f.text();
+      const l = Geo.lerKML(txt); if (!l.length) return toast('Nenhum polígono encontrado no arquivo.');
+      for (const a of l) S.cad.areas.push({ id: 'A' + Date.now().toString(36) + uidAleatorio(2), nome: a.nome, tipo: $('#aT').value, etapa: $('#aE').value.trim(), poligonos: a.poligonos, ativo: true, origem: f.name });
+      await salvarCad(); toast(`${l.length} área(s) importada(s).`); telaConfig();
+    } catch (e) { dialogo(`<div class="msg erro">Não foi possível ler o arquivo: ${esc(e.message)}</div>`); }
+  };
+  $$('[data-a]').forEach(i => i.onclick = async () => {
+    const a = area(i.dataset.a);
+    const ok = await dialogo(`<h3>Área</h3>${L('Nome')}<input id="aN" value="${esc(a.nome)}">${L('Tipo')}<select id="aTT">${opcoes(Object.entries(TIPOS_AREA), a.tipo, '')}</select>${L('Etapa')}<input id="aEE" value="${esc(a.etapa || '')}"><label class="chk"><input id="aAt" type="checkbox" ${a.ativo !== false ? 'checked' : ''}> Ativa</label>`,
+      [{ t: 'Cancelar', v: false }, { t: 'Salvar', v: true, pri: true }]);
+    if (!ok) return;
+    Object.assign(a, { nome: $('#aN').value.trim() || a.nome, tipo: $('#aTT').value, etapa: $('#aEE').value.trim(), ativo: $('#aAt').checked });
+    await salvarCad(); telaConfig();
+  });
+}
+
+async function cfgListas(el) {
+  const c = S.cad, P = c.parametros, ro = ehCoordTec() ? '' : 'disabled';
+  const nomes = { campanhas: 'Campanhas / fases (coluna "Número da campanha")', metodologias: 'Metodologias empregadas', fitofisionomias: 'Fitofisionomias', condicoes: 'Condições na captura', marcacoes: 'Tipos de marcação', instituicoes: 'Instituições de coleção', metodosEutanasia: 'Métodos de eutanásia (vazio = texto livre)' };
+  el.innerHTML = avisoSoCoord() + `<div class="cartao"><h2>Limites dos avisos</h2>
+    <div class="linha"><div>${L('Tolerância fora da frente de supressão (m)')}<input id="tC" type="number" value="${P.tolCapturaM}" ${ro}></div><div>${L('Tolerância fora da área de soltura (m)')}<input id="tS" type="number" value="${P.tolSolturaM}" ${ro}></div></div>
+    <div class="linha"><div>${L('Espaçamento mínimo entre solturas da mesma espécie (m)')}<input id="tE" type="number" value="${P.espacamentoSolturaM}" ${ro}></div><div>${L('Precisão de GPS aceitável (m)')}<input id="tG" type="number" value="${P.precisaoGpsM}" ${ro}></div></div>
+    ${L('Alerta de documentos (dias antes)')}<input id="tD" type="number" value="${P.diasAlertaDoc}" ${ro}>
+    <h3>Colunas fixas da planilha do IAT</h3>
+    <div class="linha"><div>${L('Empreendimento')}<input id="iE" value="${esc(P.empreendimento)}" ${ro}></div><div>${L('Fase de licenciamento')}<input id="iF" value="${esc(P.faseLicenciamento)}" ${ro}></div></div>
+    <div class="linha"><div>${L('Tipo de estudo')}<input id="iT" value="${esc(P.tipoEstudo)}" ${ro}></div><div>${L('Bacia hidrográfica')}<input id="iB" value="${esc(P.bacia)}" ${ro}></div></div>
+    <div class="linha"><div>${L('Município')}<input id="iM" value="${esc(P.municipio)}" ${ro}></div><div>${L('Próximo Nº de campo (ID)')}<input id="iN" type="number" value="${P.proximoNumCampo}" ${ro}></div></div>
+    <h3>Sazonalidade por mês (Seca/Úmida)</h3><div class="grade" style="grid-template-columns:repeat(3,1fr)">${[...Array(12)].map((_, i) => `<div><label>${['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'][i]}</label><select data-saz="${i + 1}" ${ro}>${opcoes(['Seca', 'Úmida'], P.sazonalidade?.[i + 1] || '', '—')}</select></div>`).join('')}</div></div>
+  <div class="cartao"><h2>Listas de escolha</h2><p class="suave">Um item por linha. Itens já usados em registros não devem ser renomeados: crie um novo e deixe o antigo.</p>
+    ${Object.entries(nomes).map(([k, t]) => `${L(t)}<textarea data-lista="${k}" rows="5" ${ro}>${esc((c.listas[k] || []).join('\n'))}</textarea>`).join('')}
+    ${ehCoordTec() ? '<button class="btn pri bloco" id="lS">Salvar listas e limites</button>' : ''}</div>`;
+  $('#lS') && ($('#lS').onclick = async () => {
+    const n = id => Math.max(0, Number($(id).value) || 0);
+    Object.assign(P, { tolCapturaM: n('#tC'), tolSolturaM: n('#tS'), espacamentoSolturaM: n('#tE'), precisaoGpsM: n('#tG') || 30, diasAlertaDoc: n('#tD'),
+      empreendimento: $('#iE').value.trim(), faseLicenciamento: $('#iF').value.trim(), tipoEstudo: $('#iT').value.trim(), bacia: $('#iB').value.trim(), municipio: $('#iM').value.trim(), proximoNumCampo: n('#iN') || P.proximoNumCampo });
+    $$('[data-saz]').forEach(i => P.sazonalidade[i.dataset.saz] = i.value.trim());
+    $$('[data-lista]').forEach(t => c.listas[t.dataset.lista] = [...new Set(t.value.split('\n').map(s => s.trim()).filter(Boolean))]);
+    if (!c.listas.marcacoes.includes('Sem marcação')) c.listas.marcacoes.unshift('Sem marcação');
+    if (!c.listas.condicoes.includes('Não avaliado')) c.listas.condicoes.push('Não avaliado');
+    await salvarCad(); toast('Salvo.');
+  });
+}
+
+async function cfgDados(el) {
+  const pendNum = S.animais.filter(a => !a.anulado && !a.conflito && !a.numCampo), rep = numCampoRepetidos();
+  const ontem = dataLocalISO(new Date(Date.now() - 86400000));
+  el.innerHTML = `${ehCoordTec() ? `<div class="cartao"><h2>Nº de campo (ID da planilha do IAT)</h2>
+    ${rep.length ? `<div class="msg erro">Nº de campo repetido: ${rep.map(([n, l]) => `ID ${padID(n)} em ${l.map(esc).join(' e ')}`).join('; ')}. Isso acontece quando dois aparelhos atribuem números. Anule ou corrija.</div>` : ''}
+    <p><b>${pendNum.length}</b> animal(is) sem Nº de campo. O próximo será <b>ID ${padID(Math.max(Number(S.cad.parametros.proximoNumCampo) || 1, ...S.animais.map(a => (a.numCampo || 0) + 1)))}</b>.</p>
+    <p class="suave">Faça isto só neste aparelho (o do coordenador técnico) e depois de consolidar os pacotes de todos os celulares. Os números seguem a ordem de captura e nunca mudam depois de dados.</p>
+    ${L('Atribuir para capturas até a data')}<input id="nAte" type="date" value="${ontem}" max="${hojeISO()}">
+    <button class="btn pri bloco" id="nAt" ${pendNum.length ? '' : 'disabled'}>Atribuir Nº de campo</button></div>` : ''}
+  <div class="cartao"><h2>Planilhas</h2>
+    <p class="suave">Com os registros deste aparelho (no aparelho do coordenador, inclui os pacotes consolidados). Abrem no Excel.</p>
+    <button class="btn pri bloco" id="dI1">⤓ Padrão IAT – aba VERTEBRADOS</button>
+    <button class="btn bloco" id="dI2">⤓ Padrão IAT – aba Coleção</button>
+    <button class="btn bloco" id="dP">⤓ Planilha completa de conferência</button></div>
+  <div class="cartao"><h2>Backup e transferência manual</h2>
+    <p class="suave">Use quando não houver sinal por vários dias: gera um arquivo com todos os lançamentos e fotos deste celular para enviar por WhatsApp, e-mail ou cabo. O coordenador importa o arquivo no celular ou computador dele.</p>
+    <button class="btn pri bloco" id="dD">⤓ Arquivo do dia (o que falta enviar)</button>
+    <button class="btn bloco" id="dB">⤓ Gerar backup completo deste celular</button>
+    <label class="btn bloco">⤒ Importar pacote(s) de outro aparelho<input id="dI" type="file" accept=".json,application/json" multiple class="oculto"></label></div>
+  <div class="cartao"><h2>Cadastros</h2>
+    <p class="suave">Versão ${S.cad.versao} · atualizada em ${fmtDataHora(S.cad.atualizadoEm)} por ${esc(S.cad.atualizadoPor)}</p>
+    <button class="btn bloco" id="dCe">⤓ Exportar cadastros</button>
+    <label class="btn bloco">⤒ Importar cadastros<input id="dCi" type="file" accept=".json,application/json" class="oculto"></label></div>`;
+  $('#dP').onclick = () => baixar(`conferencia_resgate_${hojeISO()}.csv`, csv(linhasPlanilha(S.animais)), 'text/csv;charset=utf-8');
+  $('#dI1').onclick = () => baixar(`IAT_VERTEBRADOS_${hojeISO()}.csv`, csv(linhasIAT(S.animais)), 'text/csv;charset=utf-8');
+  $('#dI2').onclick = () => baixar(`IAT_COLECAO_${hojeISO()}.csv`, csv(linhasIAT(S.animais, true)), 'text/csv;charset=utf-8');
+  $('#nAt') && ($('#nAt').onclick = async () => {
+    const ate = $('#nAte').value || ontem;
+    const n = S.animais.filter(a => !a.anulado && !a.conflito && !a.numCampo && a.dataCaptura <= ate).length;
+    if (!n) return toast('Nenhum animal sem número até essa data.');
+    if (!(await confirmar(`Atribuir Nº de campo a ${n} animal(is) capturado(s) até ${fmtData(ate)}, em ordem de captura? Os pacotes de todos os celulares até essa data já foram consolidados?`, 'Atribuir'))) return;
+    const t = await atribuirNumCampo(ate); toast(`${t} número(s) atribuído(s).`); Sync.tentarAutomatico(); telaConfig();
+  });
+  $('#dD').onclick = gerarArquivoDoDia;
+  $('#dB').onclick = async () => { toast('Gerando…'); const p = await pacoteCompleto(); await compartilharOuBaixar(`backup_${S.disp.devId}_${hojeISO()}.json`, JSON.stringify(p), 'application/json'); };
+  $('#dI').onchange = async ev => {
+    let tot = { novos: 0, conflitos: 0, registros: 0, cadNovo: 0 };
+    for (const f of ev.target.files) { try { const r = await importarPacote(JSON.parse(await f.text())); for (const k of ['novos', 'conflitos', 'registros']) tot[k] += r[k]; tot.cadNovo = Math.max(tot.cadNovo, r.cadNovo); } catch (e) { toast(`${f.name}: ${e.message}`, 5000); } }
+    dialogo(`<p>${tot.novos} lançamento(s) novo(s) em ${tot.registros} registro(s).${tot.conflitos ? `<br><b style="color:var(--erro)">${tot.conflitos} conflito(s) de numeração</b> – veja na tela inicial.` : ''}${tot.cadNovo ? `<br><b>Os pacotes usam cadastros mais novos (v${tot.cadNovo}) que os deste aparelho (v${S.cad.versao}).</b> Atualize os cadastros.` : ''}</p>`);
+  };
+  $('#dCe').onclick = () => baixar(`cadastros_v${S.cad.versao}.json`, JSON.stringify(S.cad, null, 1), 'application/json');
+  $('#dCi').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    try { const c = JSON.parse(await f.text()); if (!c.equipe || !c.especies || !c.listas) throw new Error('arquivo não é de cadastros'); if (!(await confirmar(`Substituir os cadastros deste celular pela versão ${c.versao} (${fmtDataHora(c.atualizadoEm)})?`))) return; S.cad = c; await DB.put('kv', c, 'cadastros'); toast('Cadastros importados.'); telaConfig(); }
+    catch (e) { toast('Erro: ' + e.message, 5000); }
+  };
+}
+
+/* =========================================================
+   OneDrive (Microsoft Graph) – login PKCE, envio confirmado
+   ========================================================= */
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const Sync = {
+  ocupado: false,
+  AUTORIDADE: 'https://login.microsoftonline.com/consumers/oauth2/v2.0',
+  ESCOPOS: 'Files.ReadWrite.All User.Read offline_access',
+  redirect: () => location.origin + location.pathname,
+  configurado: () => !!(S.od.clientId && S.od.shareUrl),
+  conectado: () => !!S.od.tokens?.refresh,
+
+  async login() {
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    const state = uidAleatorio(12);
+    await DB.put('kv', { verifier, state }, 'pkce');
+    const q = new URLSearchParams({ client_id: S.od.clientId, response_type: 'code', redirect_uri: this.redirect(), scope: this.ESCOPOS, code_challenge: challenge, code_challenge_method: 'S256', state, prompt: 'select_account' });
+    location.href = `${this.AUTORIDADE}/authorize?${q}`;
+  },
+  async tratarRetorno() {
+    const q = new URLSearchParams(location.search);
+    if (!q.get('code') && !q.get('error')) return;
+    history.replaceState(null, '', location.pathname + '#sync');
+    if (q.get('error')) { toast('Login não concluído: ' + (q.get('error_description') || q.get('error')), 6000); return; }
+    const pk = await DB.get('kv', 'pkce');
+    if (!pk || pk.state !== q.get('state')) { toast('Retorno de login inválido. Tente de novo.'); return; }
+    await this.pedirToken({ grant_type: 'authorization_code', code: q.get('code'), code_verifier: pk.verifier, redirect_uri: this.redirect() });
+    await DB.put('kv', null, 'pkce');
+    try { const me = await this.graph('/me'); S.od.conta = me.userPrincipalName || me.mail || me.displayName; await salvarOD(); } catch { }
+    toast('Conta Microsoft conectada.');
+  },
+  async pedirToken(params) {
+    const r = await fetch(`${this.AUTORIDADE}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: S.od.clientId, scope: this.ESCOPOS, ...params }) });
+    const j = await r.json();
+    if (!r.ok) { if (params.grant_type === 'refresh_token') { S.od.tokens = null; await salvarOD(); } throw new Error('Login Microsoft: ' + (j.error_description || j.error || r.status).toString().split('\n')[0]); }
+    S.od.tokens = { access: j.access_token, refresh: j.refresh_token || S.od.tokens?.refresh, exp: Date.now() + (j.expires_in - 120) * 1000 };
+    await salvarOD();
+  },
+  async token() {
+    if (!S.od.tokens) throw new Error('Conecte a conta Microsoft (aba Envio).');
+    if (Date.now() > S.od.tokens.exp) await this.pedirToken({ grant_type: 'refresh_token', refresh_token: S.od.tokens.refresh });
+    return S.od.tokens.access;
+  },
+  async graph(caminho, opt = {}) {
+    const r = await fetch(caminho.startsWith('http') ? caminho : 'https://graph.microsoft.com/v1.0' + caminho, { ...opt, headers: { Authorization: 'Bearer ' + await this.token(), ...(opt.headers || {}) } });
+    if (!r.ok) { let m = r.status; try { m = (await r.json()).error?.message || m; } catch { } throw new Error(`OneDrive (${r.status}): ${m}`); }
+    return r.status === 204 ? null : r.json();
+  },
+  async pasta() {
+    if (S.od.driveId && S.od.folderId && S.od.pastaDe === S.od.shareUrl) return;
+    const enc = 'u!' + b64url(new TextEncoder().encode(S.od.shareUrl.trim()));
+    const it = await this.graph(`/shares/${enc}/driveItem`);
+    if (!it.folder) throw new Error('O link compartilhado não é de uma pasta.');
+    S.od.driveId = it.parentReference.driveId; S.od.folderId = it.id; S.od.pastaNome = it.name; S.od.pastaDe = S.od.shareUrl; await salvarOD();
+  },
+  caminhoItem: c => `/drives/${S.od.driveId}/items/${S.od.folderId}:/${c.split('/').map(encodeURIComponent).join('/')}:`,
+  async subir(caminho, corpo, tipo) {
+    const it = await this.graph(this.caminhoItem(caminho) + '/content', { method: 'PUT', headers: { 'Content-Type': tipo }, body: corpo });
+    const tam = corpo instanceof Blob ? corpo.size : new TextEncoder().encode(corpo).length;
+    if (it.size !== tam) throw new Error(`Envio incompleto de ${caminho} (${it.size} de ${tam} bytes).`);
+    return it;
+  },
+  async baixarJSON(caminho) {
+    let it; try { it = await this.graph(this.caminhoItem(caminho)); } catch (e) { if (/\(404\)/.test(e.message)) return null; throw e; }
+    return (await fetch(it['@microsoft.graph.downloadUrl'])).json();
+  },
+  nomeDev: () => `${S.disp.devId}${S.disp.nome ? '_' + S.disp.nome.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') : ''}`,
+
+  /* Envia: um pacote por dia deste aparelho; marca como enviado só depois da confirmação */
+  async enviar(silencioso = false) {
+    if (this.ocupado) return; this.ocupado = true; atualizarCabecalho();
+    const log = []; const st = m => { log.push(m); const b = $('#syncLog'); if (b) b.innerHTML = log.map(esc).join('<br>'); };
+    try {
+      await this.pasta();
+      const todos = (await DB.all('eventos')).filter(e => e.dev === S.disp.devId);
+      const dias = [...new Set(todos.filter(e => !e.enviado).map(e => e.dia))].sort();
+      for (const dia of dias) {
+        const p = await montarPacote(dia);
+        const incluidos = new Set(p.eventos.map(e => e.uid));
+        await this.subir(`pacotes/${dia}/${dia}_${this.nomeDev()}.json`, JSON.stringify(p), 'application/json');
+        await DB.tx(['eventos'], 'readwrite', t => { const os = t.objectStore('eventos'); for (const e of todos) if (incluidos.has(e.uid) && !e.enviado) { e.enviado = true; e.enviadoEm = new Date().toISOString(); os.put(e); } });
+        st(`✔ ${fmtData(dia)}: ${p.eventos.length} lançamento(s) confirmados no OneDrive`);
+      }
+      const fotos = (await DB.all('fotos')).filter(f => !f.enviado);
+      for (const f of fotos) {
+        await this.subir(`fotos/${f.rid}/${f.uid}.jpg`, f.blob, 'image/jpeg');
+        f.enviado = true; await DB.put('fotos', f);
+      }
+      if (fotos.length) st(`✔ ${fotos.length} foto(s) enviadas`);
+      // cadastros: o celular de campo recebe a versão mais nova
+      const c = await this.baixarJSON('cadastros.json');
+      if (c && (c.versao || 0) > (S.cad.versao || 0)) { S.cad = c; await DB.put('kv', c, 'cadastros'); st(`✔ Cadastros atualizados para a versão ${c.versao}`); }
+      S.od.ultimoEnvio = new Date().toISOString(); await salvarOD();
+      if (!dias.length && !fotos.length) st('Nada pendente de envio.');
+      if (!silencioso) toast('Envio concluído.');
+    } catch (e) {
+      st('✖ ' + e.message + ' Os dados continuam guardados neste celular.');
+      if (!silencioso) toast('Envio interrompido. Nada foi perdido.', 4000);
+    } finally { this.ocupado = false; await atualizarPendentes(); }
+    return log;
+  },
+  async tentarAutomatico() {
+    // navigator.onLine pode dizer "com sinal" num Wi-Fi sem internet: a tentativa falha sem perder nada e repete depois
+    if (!navigator.onLine || !this.configurado() || !this.conectado() || this.ocupado) return;
+    try { await this.enviar(true); } catch { }
+  },
+  async garantirPasta(pai, nome) {
+    try { return await this.graph(this.caminhoItem(`${pai}/${nome}`)); } catch (e) { if (!/\(404\)/.test(e.message)) throw e; }
+    const p = await this.graph(this.caminhoItem(pai));
+    return this.graph(`/drives/${S.od.driveId}/items/${p.id}/children`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nome, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }) });
+  },
+  /* Coordenador: move as fotos de fotos/<código>/ para fotos/ID212 - Espécie/, no padrão das pastas da Etapa 1 */
+  async organizarFotos(prog) {
+    await this.pasta(); let mov = 0;
+    for (const a of S.animais.filter(a => a.numCampo && !a.anulado)) {
+      let itens;
+      try { itens = (await this.graph(this.caminhoItem(`fotos/${a.id}`) + '/children?$top=200')).value.filter(i => i.file); } catch (e) { if (/\(404\)/.test(e.message)) continue; throw e; }
+      if (!itens.length) continue;
+      const nome = `ID${padID(a.numCampo)} - ${espR(a).cientifico || 'sem espécie'}`.replace(/[\\/:*?"<>|]/g, '');
+      prog?.(`Organizando ${nome}…`);
+      const dest = await this.garantirPasta('fotos', nome);
+      for (const it of itens) {
+        await this.graph(`/drives/${S.od.driveId}/items/${it.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parentReference: { id: dest.id }, name: `${a.id}_${it.name}` }) });
+        mov++;
+      }
+    }
+    return mov;
+  },
+  async publicarCadastros() {
+    await this.pasta();
+    await this.subir('cadastros.json', JSON.stringify(S.cad), 'application/json');
+    await this.subir(`cadastros_historico/cadastros_v${S.cad.versao}.json`, JSON.stringify(S.cad), 'application/json');
+  },
+  /* Coordenador: baixa os pacotes de todos os aparelhos e junta neste */
+  async consolidar(prog) {
+    await this.pasta();
+    const vistos = (await DB.get('kv', 'pacotesImportados')) || {};
+    const listar = async c => { let url = this.caminhoItem(c) + '/children?$top=200', out = []; while (url) { let j; try { j = await this.graph(url); } catch (e) { if (/\(404\)/.test(e.message)) return []; throw e; } out.push(...j.value); url = j['@odata.nextLink']; } return out; };
+    let tot = { novos: 0, conflitos: 0, registros: 0, arquivos: 0, cadNovo: 0 };
+    for (const d of (await listar('pacotes')).filter(x => x.folder)) {
+      for (const f of (await listar('pacotes/' + d.name)).filter(x => x.file && /\.json$/.test(x.name))) {
+        if (vistos[f.id] === f.eTag) continue;
+        prog?.(`Lendo ${f.name}…`);
+        const p = await (await fetch(f['@microsoft.graph.downloadUrl'])).json();
+        const r = await importarPacote(p); for (const k of ['novos', 'conflitos', 'registros']) tot[k] += r[k]; tot.arquivos++;
+        vistos[f.id] = f.eTag; await DB.put('kv', vistos, 'pacotesImportados');
+      }
+    }
+    return tot;
+  }
+};
+
+async function telaSync() {
+  $('#titulo').textContent = 'Envio ao OneDrive';
+  const vez = S.vez;
+  const naoEnv = (await DB.all('eventos')).filter(e => !e.enviado && e.dev === S.disp.devId);
+  const fotosNE = (await DB.all('fotos')).filter(f => !f.enviado).length;
+  if (vez !== S.vez) return;
+  const el = $('#tela');
+  el.innerHTML = `<div class="cartao"><h2>Situação</h2>
+    <p><b>${naoEnv.length}</b> lançamento(s) e <b>${fotosNE}</b> foto(s) aguardando envio.<br>
+    <span class="suave">${S.od.ultimoEnvio ? 'Último envio confirmado: ' + fmtDataHora(S.od.ultimoEnvio) : 'Nenhum envio feito ainda.'} · ${navigator.onLine ? 'com sinal' : 'sem sinal agora'}</span></p>
+    <p class="suave">Tudo fica guardado neste celular até o OneDrive confirmar o recebimento. Com sinal, o envio também acontece sozinho depois de cada lançamento.</p>
+    ${Sync.configurado() ? (Sync.conectado() ? `<p>Conta: <b>${esc(S.od.conta || 'conectada')}</b>${S.od.pastaNome ? ` · pasta <b>${esc(S.od.pastaNome)}</b>` : ''}</p><button class="btn pri bloco" id="sE" ${navigator.onLine ? '' : 'disabled'}>⇅ Enviar agora</button>` : `<button class="btn pri bloco" id="sL" ${navigator.onLine ? '' : 'disabled'}>Entrar com a conta Microsoft</button>`) : '<div class="msg aviso">O envio ao OneDrive ainda não foi configurado (abaixo).</div>'}
+    <div id="syncLog" class="suave" style="margin-top:8px"></div></div>
+  <div class="cartao"><h2>Plano B: sem sinal por muito tempo</h2>
+    <p class="suave">Gera um arquivo com tudo o que este celular ainda não enviou (lançamentos e fotos) para mandar por WhatsApp, e-mail ou cabo ao coordenador. Os dados continuam aqui e seguem para o OneDrive quando houver sinal; o coordenador pode importar o arquivo antes, sem duplicar nada.</p>
+    <button class="btn pri bloco" id="sB">⤓ Gerar arquivo do dia</button></div>
+  ${ehCoord() ? `<div class="cartao"><h2>Coordenação</h2>
+    <p class="suave">Junta neste aparelho os pacotes enviados por todos os celulares. Depois exporte a planilha em Ajustes › Dados.</p>
+    <button class="btn bloco" id="sC" ${Sync.conectado() && navigator.onLine ? '' : 'disabled'}>⤓ Consolidar pacotes da equipe</button>
+    ${ehCoordTec() ? `<button class="btn bloco" id="sF" ${Sync.conectado() && navigator.onLine ? '' : 'disabled'}>🗂 Organizar fotos em "ID### - Espécie"</button>` : ''}
+    ${ehCoordTec() ? `<button class="btn bloco" id="sP" ${Sync.conectado() && navigator.onLine ? '' : 'disabled'}>⤒ Publicar cadastros (v${S.cad.versao}) para a equipe</button>` : ''}
+    <div id="coordLog" class="suave" style="margin-top:8px"></div></div>` : ''}
+  <div class="cartao"><h2>Configuração</h2>
+    ${L('Link da pasta compartilhada no OneDrive')}<input id="sU" value="${esc(S.od.shareUrl)}" placeholder="https://1drv.ms/f/…" ${ehCoordTec() || !S.od.shareUrl ? '' : 'disabled'}>
+    ${L('ID do aplicativo (registro Microsoft)')}<input id="sI" value="${esc(S.od.clientId)}" placeholder="00000000-0000-0000-0000-000000000000" ${ehCoordTec() || !S.od.clientId ? '' : 'disabled'}>
+    <p class="suave">Os dois valores vêm do coordenador técnico (ver guia de instalação). Endereço de retorno a cadastrar no registro: <b>${esc(Sync.redirect())}</b></p>
+    <button class="btn bloco" id="sS">Salvar configuração</button>
+    ${Sync.conectado() ? '<button class="btn perigo bloco" id="sX">Desconectar conta</button>' : ''}</div>`;
+  $('#sS').onclick = async () => { S.od.shareUrl = $('#sU').value.trim(); S.od.clientId = $('#sI').value.trim(); S.od.driveId = ''; await salvarOD(); toast('Configuração salva.'); telaSync(); };
+  $('#sL') && ($('#sL').onclick = () => Sync.login());
+  $('#sB').onclick = gerarArquivoDoDia;
+  $('#sF') && ($('#sF').onclick = async () => { const lg = $('#coordLog'); try { const n = await Sync.organizarFotos(m => lg.textContent = m); lg.textContent = `✔ ${n} foto(s) organizada(s).`; } catch (e) { lg.textContent = '✖ ' + e.message; } });
+  $('#sE') && ($('#sE').onclick = async () => { $('#sE').disabled = true; await Sync.enviar(); setTimeout(telaSync, 1500); });
+  $('#sX') && ($('#sX').onclick = async () => { if (await confirmar('Desconectar a conta Microsoft deste celular? Os dados locais não são afetados.')) { S.od.tokens = null; S.od.conta = ''; await salvarOD(); telaSync(); } });
+  $('#sC') && ($('#sC').onclick = async () => {
+    const lg = $('#coordLog'); lg.textContent = 'Consolidando…';
+    try { const t = await Sync.consolidar(m => lg.textContent = m); lg.innerHTML = `✔ ${t.arquivos} pacote(s) lido(s), ${t.novos} lançamento(s) novo(s), ${t.registros} registro(s) atualizado(s).${t.conflitos ? ` <b style="color:var(--erro)">${t.conflitos} conflito(s) de numeração.</b>` : ''}`; }
+    catch (e) { lg.textContent = '✖ ' + e.message; }
+  });
+  $('#sP') && ($('#sP').onclick = async () => { try { await Sync.publicarCadastros(); toast('Cadastros publicados.'); } catch (e) { toast(e.message, 5000); } });
+}
+
+/* =========================================================
+   Armazenamento permanente e inicialização
+   ========================================================= */
+const Persist = {
+  estado: null,
+  async pedir() {
+    try { if (navigator.storage?.persist) this.estado = (await navigator.storage.persisted()) || (await navigator.storage.persist()); } catch { this.estado = null; }
+  }
+};
+
+(async function iniciar() {
+  try {
+    await DB.abrir();
+    await carregarEstado();
+    await Persist.pedir();
+    try { await Sync.tratarRetorno(); } catch (e) { toast(e.message, 6000); }
+    if ('serviceWorker' in navigator) { try { await navigator.serviceWorker.register('sw.js'); } catch { } }
+    await rotear();
+    Sync.tentarAutomatico();
+    atualizarPendentes();
+    // envio automático: ao ganhar sinal, ao abrir o app, depois de cada lançamento e a cada 2 minutos
+    setInterval(() => { if (S.pendentes) Sync.tentarAutomatico(); }, 2 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') Sync.tentarAutomatico(); });
+  } catch (e) {
+    $('#tela').innerHTML = `<div class="msg erro">Não foi possível abrir o banco de dados do aparelho: ${esc(e.message)}. Não use o modo anônimo/privado do navegador.</div>`;
+  }
+})();

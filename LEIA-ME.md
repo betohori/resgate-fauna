@@ -1,0 +1,116 @@
+# Aplicativo de Resgate de Fauna – Mina Saivá
+Protótipo da Etapa 1 · versão 0.2.0 · 01/12/2026
+
+## O que já funciona
+
+- **Funciona sem internet.** O app é instalado na tela inicial do celular (Android ou iPhone) e depois abre e grava sem sinal. O GPS do celular funciona sem internet.
+- **Cadastros:** equipe, espécies e áreas.
+  - **Equipe:** nome completo, perfil, CRBio/CRMV, validade do CTF e da ART, inclusão na Autorização Ambiental.
+  - **Espécies:** importadas de um CSV, com status nacional, estadual e IUCN.
+  - **Áreas:** polígonos importados de KML ou KMZ do Google Earth.
+- **Registro do animal:** captura, destino (soltura, óbito, eutanásia, encaminhamento ou atendimento no CETAS), material de coleção, marcação e fotos.
+- **Regras do item 4 do documento de requisitos:**
+
+| Situação | O que o app faz |
+| --- | --- |
+| Sem coordenada, espécie, coletor, método, fitofisionomia, condição, sexo, faixa etária ou marcação | Bloqueia. "Não avaliado" é uma opção explícita. |
+| Microchip ou anilha sem número | Bloqueia. |
+| Data no futuro, ou destino/soltura antes da captura | Bloqueia. |
+| Tombo de coleção com destino que não é óbito nem eutanásia | Bloqueia. |
+| Eutanásia sem método, motivo ou veterinário | Bloqueia. |
+| Coletor ou responsável com ART ou CTF vencido, ou fora da AA | Bloqueia. Alerta 30 dias antes do vencimento. |
+| Captura fora do polígono da frente; soltura fora da área de soltura | Aviso com justificativa obrigatória. |
+| Soltura a menos de 30 m de outra da mesma espécie | Aviso com justificativa, mostrando quais IDs e a distância. |
+| GPS com precisão ruim; lançamento atrasado | Aviso com justificativa. |
+| Correção de dado já lançado | Exige motivo. Fica no histórico: quem, quando, de → para. |
+| Registro errado | Não pode ser apagado, só anulado (pelo coordenador), com motivo. |
+
+- **Código individual por animal**, gerado no celular e sem sinal: `SIGLA-DDMMAA-NN`.
+  - **Composição:** sigla de quem lança, data da captura e sequência do dia. Exemplo: `PA-011226-01`.
+  - **Etiqueta:** o código aparece grande ao salvar, para ir para a etiqueta do saco ou da caixa.
+  - **Sigla:** cada pessoa da equipe tem uma sigla única, de 2 ou 3 letras, cadastrada pelo coordenador técnico.
+- **Nº de campo da planilha do IAT** (ID 212, ID 213…), contínuo e sem lacunas.
+  - **Quem atribui:** o coordenador técnico, em Ajustes › Dados, depois de consolidar os pacotes.
+  - **Ordem:** a de captura. O número nunca muda depois de dado.
+  - **Uso dos dois:** a planilha mostra os dois. O código liga a etiqueta de campo ao ID oficial.
+- **Planilhas exportadas** em CSV, que abre no Excel:
+  - **Padrão IAT (aba VERTEBRADOS):** as mesmas 26 colunas da "DADOS BRUTOS PADRÃO IAT.xlsx", mais a coluna do código individual.
+  - **Padrão IAT (aba Coleção).**
+  - **Planilha completa de conferência:** com destino, justificativas e lançador.
+- **Valores lembrados:** a campanha/fase, a frente, a metodologia e a fitofisionomia do último lançamento vêm preenchidas no próximo.
+
+## Segurança contra perda de dados
+
+1. Cada "Salvar" grava no celular, na mesma operação, o lançamento e o estado do animal. Nada é sobrescrito: cada alteração é um novo lançamento.
+2. O app pede ao sistema "armazenamento permanente". **Sempre abra pelo ícone instalado.** No iPhone, os dados do ícone e os do Safari ficam separados.
+3. **Envio automático.** Pegou sinal, envia: o app tenta enviar ao abrir, depois de cada lançamento, quando o celular volta a ter rede e a cada 2 minutos enquanto houver pendências.
+   - **O que vai:** um pacote por dia e por celular, mais as fotos.
+   - **Confirmação:** o lançamento só é marcado como enviado depois que o OneDrive confirma o tamanho do arquivo. Se cair no meio, nada se perde: ele tenta de novo.
+   - **Cabeçalho:** mostra "● N a enviar" ou "✔ tudo enviado".
+   - **Limite do celular:** navegadores de celular (Android e iPhone) não deixam um app web rodar fechado em segundo plano. O envio acontece quando o app está aberto ou volta a ser aberto com sinal, por exemplo ao chegar no Wi-Fi do CETAS.
+4. **Plano B: arquivo do dia.** Fica na tela inicial quando não há sinal, na aba Envio e em Ajustes › Dados.
+   - **Conteúdo:** tudo o que o celular ainda não enviou (lançamentos e fotos), para mandar por WhatsApp, e-mail ou cabo.
+   - **No celular:** os dados continuam guardados e seguem para o OneDrive quando houver sinal.
+   - **No coordenador:** ele importa o arquivo, e importar duas vezes não duplica nada.
+   - **Backup completo:** também existe a opção de backup completo do celular.
+5. Cada registro guarda também os nomes da espécie, da equipe e das áreas. O dado continua legível mesmo que um celular esteja com cadastros desatualizados.
+
+## Como colocar no ar
+
+O app precisa de um endereço https fixo para ser instalado nos celulares. A opção gratuita recomendada é o **GitHub Pages**:
+
+1. Crie uma conta em github.com e um repositório (por exemplo `resgate-fauna`).
+2. Envie para ele todos os arquivos desta pasta: `index.html`, `app.js`, `sw.js`, `manifest.webmanifest` e os ícones.
+3. Em Settings › Pages, escolha a branch `main`. O endereço será algo como `https://SEU-USUARIO.github.io/resgate-fauna/`.
+4. Instale nos celulares:
+   - **iPhone:** abra o endereço no Safari › Compartilhar › Adicionar à Tela de Início.
+   - **Android:** abra no Chrome › menu › Instalar app.
+5. No primeiro acesso, escolha a pessoa e, como coordenador técnico, defina o **bloco de IDs** de cada celular (Ajustes › Aparelho). Anote os blocos entregues.
+
+## Ligar ao OneDrive (envio automático)
+
+1. **Pasta:** no seu OneDrive, crie a pasta do projeto, por exemplo `Resgate Saivá`. Compartilhe-a com cada resgatador como **"Pode editar"** e copie o link.
+2. **Registro do aplicativo na Microsoft.** Esse registro dá ao app um "ID do aplicativo" (client ID).
+   - A Microsoft não permite mais registrar aplicativos só com conta pessoal: é preciso um diretório. Ele pode ser criado de graça junto com uma conta Azure gratuita.
+   - Em portal.azure.com › Microsoft Entra ID › Registros de aplicativo › Novo registro:
+     - **Tipos de conta:** "Contas em qualquer diretório organizacional e contas Microsoft pessoais".
+     - **Plataforma:** "Aplicativo de página única (SPA)". Use como URI de redirecionamento o endereço do GitHub Pages, exatamente como aparece na aba Envio do app.
+     - **Permissões delegadas do Microsoft Graph:** `Files.ReadWrite.All`, `User.Read` e `offline_access`.
+3. **No app** (aba Envio): cole o link da pasta e o ID do aplicativo, e toque em "Entrar com a conta Microsoft". Cada resgatador entra com a própria conta Microsoft, que pode ser pessoal (outlook.com ou hotmail).
+4. **Coordenador:**
+   - Envio › "Publicar cadastros": os celulares recebem a versão nova no próximo envio.
+   - Envio › "Consolidar pacotes da equipe": junta no aparelho do coordenador os lançamentos de todos. Depois exporte a planilha.
+
+**Pastas criadas no OneDrive:**
+- `pacotes/AAAA-MM-DD/`: um JSON por celular por dia.
+- `fotos/<código>/`: as fotos de cada animal, enviadas pelos celulares. Depois de dar os Nº de campo, o coordenador usa Envio › "Organizar fotos". As fotos vão para `fotos/ID212 - Espécie/`, como nas pastas da Etapa 1, com o código no nome do arquivo.
+- `cadastros.json` e `cadastros_historico/`: os cadastros e as versões anteriores.
+
+> Pontos a confirmar no primeiro teste real, com um iPhone e um Android:
+> - o retorno do login Microsoft para o app instalado na tela inicial do iPhone;
+> - o acesso à pasta compartilhada por contas pessoais diferentes da sua.
+>
+> Se o login falhar em algum aparelho, o Plano B (arquivo de backup) continua funcionando.
+
+## O que ajustar com os dados reais
+
+- **Equipe:** apagar os três cadastros "EXEMPLO" e cadastrar a equipe real.
+- **Espécies:** o app já vem com as 25 espécies da planilha da Etapa 1 e os status que estão nela, mais 4 da fauna atropelada, estas com o status em branco. Confira a lista. Na planilha encontrei:
+  - nomes populares diferentes para a mesma espécie: *Urostrophus grilli* e *U. vautieri* aparecem como "Iguaninha-rajada" e como "Papa-vento-do-rabo-rajado";
+  - *Akodon sp.* com status diferentes entre linhas.
+  
+  No app, a espécie tem um único nome e status, e a planilha herda esses dados.
+- **Siglas da equipe:** cadastrar a sigla de cada pessoa (Ajustes › Equipe).
+- **Próximo Nº de campo:** começa em ID 212 (Ajustes › Listas e limites). A planilha já tem ID 210 e ID 211 preenchidos. O ID 211 está com a data 02/12/2026, que ainda não chegou.
+- **Sazonalidade:** ago–dez estão como "Seca", copiados da planilha. Complete os outros meses.
+- **Áreas:** importar os KMZ das frentes de supressão da Etapa 2 e da UA-4-AS.
+- **Limites dos avisos** (Ajustes › Listas e limites): hoje estão em 0 m de tolerância fora do polígono e 30 m de espaçamento entre solturas.
+- **Sazonalidade por mês:** o padrão são as estações do ano. Troque pelo critério usado no relatório ao IAT.
+- **Planilha:** conferir as colunas com o modelo atual da planilha de registros e ajustar a ordem e os nomes.
+
+## Próximas etapas (documento de requisitos, item 9)
+
+- **Etapa 2:** dia de campo (equipe do dia, frentes, fechamento obrigatório) e ficha clínica, com PDFs no modelo atual.
+- **Etapa 3:** abelhas (AB), vespas (VEP), ninhos (NIN) e fauna atropelada (MON).
+- **Etapa 4:** painel de pendências completo, KMZ e tabelas do relatório.
+- **Etapa 5:** importação dos registros 001–209 da Etapa 1, se for decidida.
