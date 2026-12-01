@@ -1,5 +1,5 @@
 # Aplicativo de Resgate de Fauna – Mina Saivá
-Protótipo · versão 0.5.0 · 01/12/2026
+Protótipo · versão 0.5.2 · 01/12/2026
 
 ## O que já funciona
 
@@ -47,6 +47,13 @@ Protótipo · versão 0.5.0 · 01/12/2026
   - **Aviso:** animal que vai ao CETAS, a óbito ou a eutanásia sem biometria gera aviso.
   - **Personalização:** o coordenador técnico ajusta as medidas em Ajustes › Listas e limites.
   - **Planilha de conferência:** sai com uma coluna por medida.
+- **Frente de supressão automática:** ao ler o GPS ou digitar o ponto de captura, o app escolhe sozinho a frente em cujo polígono o ponto cai (polígonos do KMZ, em Ajustes › Áreas). Dá para trocar à mão.
+  - Se o ponto estiver fora de todas as frentes, o app sugere a mais próxima, mostra a distância e pede justificativa ao salvar.
+  - Se o ponto cair em duas frentes sobrepostas, o app avisa para conferir.
+- **Fotos georreferenciadas:** cada foto sai do app com a coordenada, a data/hora e a descrição (código + espécie) gravadas dentro do arquivo (EXIF). Ela abre no lugar certo no Google Earth, no QGIS e no OneDrive. A posição vem, nesta ordem:
+  1. da própria foto, quando o celular manteve o GPS no arquivo;
+  2. do GPS do celular no momento da foto (botão Câmera);
+  3. do ponto da captura, quando não há outra. Nesse caso a descrição da foto avisa.
 - **Solturas por espécie** (tela inicial › 🗺 Solturas), para consulta em campo sem sinal:
   - **Lista:** todas as solturas conhecidas da espécie, cada uma com data, distância e direção a partir de onde você está (ex.: "22 m para SE").
   - **Mapa simples, sem internet:** área de soltura, pontos das solturas, círculo do raio mínimo em volta de cada ponto e a sua posição.

@@ -3,7 +3,7 @@
    Lançamento offline no celular, registro único por animal, validação na hora,
    histórico de alterações e envio confirmado ao OneDrive. */
 
-const VERSAO_APP = '0.5.0';
+const VERSAO_APP = '0.5.2';
 
 /* =========================================================
    Utilidades
@@ -1069,6 +1069,78 @@ function widgetEspecie(cont, inicialId, aoMudar) {
 function lerCaminho(o, c) { return c.split('.').reduce((x, k) => x?.[k], o); }
 function gravarCaminho(o, c, v) { const ks = c.split('.'); let x = o; for (const k of ks.slice(0, -1)) x = x[k] ??= {}; x[ks.at(-1)] = v; }
 
+/* ---------- EXIF: ler a posição/data originais e gravar posição/data/código na foto ---------- */
+const Exif = {
+  /* Lê GPS e data de um JPEG (quando o celular os manteve). Devolve { lat, lon, data } ou {} */
+  async ler(arq) {
+    try {
+      const b = new Uint8Array(await arq.slice(0, 256 * 1024).arrayBuffer()), dv = new DataView(b.buffer);
+      if (dv.getUint16(0) !== 0xFFD8) return {};
+      let p = 2;
+      while (p < b.length - 4) {
+        const m = dv.getUint16(p), len = dv.getUint16(p + 2);
+        if (m === 0xFFE1 && String.fromCharCode(...b.slice(p + 4, p + 8)) === 'Exif') return Exif.lerTIFF(dv, p + 10);
+        if ((m & 0xFF00) !== 0xFF00) break; p += 2 + len;
+      }
+    } catch { }
+    return {};
+  },
+  lerTIFF(dv, t) {
+    const le = dv.getUint16(t) === 0x4949, u16 = o => dv.getUint16(t + o, le), u32 = o => dv.getUint32(t + o, le);
+    const ifd = o => { const n = u16(o), m = {}; for (let i = 0; i < n; i++) { const e = o + 2 + i * 12; m[u16(e)] = { type: u16(e + 2), count: u32(e + 4), off: e + 8 }; } return m; };
+    const val = e => (e.type === 2 || e.type === 1) && e.count > 4 ? u32(e.off) : e.off;
+    const str = e => { const o = e.count > 4 ? u32(e.off) : e.off; let s = ''; for (let i = 0; i < e.count - 1; i++) s += String.fromCharCode(dv.getUint8(t + o + i)); return s; };
+    const rats = e => { const o = u32(e.off); return [0, 1, 2].map(i => u32(o + i * 8) / (u32(o + i * 8 + 4) || 1)); };
+    const i0 = ifd(u32(4)), out = {};
+    if (i0[0x8825]) {
+      const g = ifd(u32(i0[0x8825].off));
+      if (g[2] && g[4]) {
+        const [a, b2, c] = rats(g[2]), [d, e2, f] = rats(g[4]);
+        out.lat = (a + b2 / 60 + c / 3600) * (g[1] && str(g[1]) === 'S' ? -1 : 1);
+        out.lon = (d + e2 / 60 + f / 3600) * (g[3] && str(g[3]) === 'W' ? -1 : 1);
+        if (!isFinite(out.lat) || !isFinite(out.lon) || (out.lat === 0 && out.lon === 0)) { delete out.lat; delete out.lon; }
+      }
+    }
+    if (i0[0x8769]) { const x = ifd(u32(i0[0x8769].off)); if (x[0x9003]) out.data = str(x[0x9003]); }
+    return out;
+  },
+  /* Grava EXIF (descrição, data, GPS) num JPEG gerado pelo app */
+  async gravar(blob, { lat, lon, prec, quando, descricao }) {
+    const ascii = t => { const s = String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7E]/g, '?'); const a = new Uint8Array(s.length + 1); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; };
+    const u32 = v => { const a = new Uint8Array(4); new DataView(a.buffer).setUint32(0, v, true); return a; };
+    const rat = l => { const a = new Uint8Array(l.length * 8), d = new DataView(a.buffer); l.forEach(([n, q], i) => { d.setUint32(i * 8, n, true); d.setUint32(i * 8 + 4, q, true); }); return a; };
+    const dms = v => { v = Math.abs(v); const g = Math.floor(v), mf = (v - g) * 60, m = Math.floor(mf), s = (mf - m) * 60; return rat([[g, 1], [m, 1], [Math.round(s * 10000), 10000]]); };
+    const z = n => String(n).padStart(2, '0'), d = quando || new Date();
+    const dt = `${d.getFullYear()}:${z(d.getMonth() + 1)}:${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+    const E = (tag, type, data, count) => ({ tag, type, data, count: count ?? (type === 2 || type === 1 ? data.length : type === 5 ? data.length / 8 : 1) });
+    const montar = (ents, base) => {
+      ents.sort((a, b) => a.tag - b.tag);
+      const n = ents.length, tam = 2 + n * 12 + 4, cab = new Uint8Array(tam), v = new DataView(cab.buffer), extras = [];
+      let off = base + tam; v.setUint16(0, n, true);
+      ents.forEach((e, i) => {
+        const p = 2 + i * 12; v.setUint16(p, e.tag, true); v.setUint16(p + 2, e.type, true); v.setUint32(p + 4, e.count, true);
+        if (e.data.length <= 4) cab.set(e.data, p + 8); else { v.setUint32(p + 8, off, true); extras.push(e.data); off += e.data.length; if (e.data.length % 2) { extras.push(new Uint8Array(1)); off++; } }
+      });
+      const out = new Uint8Array(off - base); out.set(cab); let q = tam; for (const x of extras) { out.set(x, q); q += x.length; } return out;
+    };
+    const temGPS = isFinite(lat) && isFinite(lon);
+    const ifd0 = p => [E(0x010E, 2, ascii(descricao)), E(0x0131, 2, ascii('Resgate de Fauna ' + VERSAO_APP)), E(0x0132, 2, ascii(dt)), E(0x8769, 4, u32(p.exif)), ...(temGPS ? [E(0x8825, 4, u32(p.gps))] : [])];
+    const t0 = montar(ifd0({ exif: 0, gps: 0 }), 8), exifBase = 8 + t0.length;
+    const exif = montar([E(0x9003, 2, ascii(dt)), E(0x9004, 2, ascii(dt))], exifBase), gpsBase = exifBase + exif.length;
+    const gps = temGPS ? montar([E(0x0000, 1, new Uint8Array([2, 3, 0, 0])), E(0x0001, 2, ascii(lat < 0 ? 'S' : 'N')), E(0x0002, 5, dms(lat)), E(0x0003, 2, ascii(lon < 0 ? 'W' : 'E')), E(0x0004, 5, dms(lon)),
+      E(0x0012, 2, ascii('WGS-84')), ...(prec ? [E(0x001F, 5, rat([[Math.round(prec * 100), 100]]))] : [])], gpsBase) : new Uint8Array(0);
+    const i0 = montar(ifd0({ exif: exifBase, gps: gpsBase }), 8);
+    const tiff = new Uint8Array(8 + i0.length + exif.length + gps.length);
+    tiff.set([0x49, 0x49, 0x2A, 0x00, 8, 0, 0, 0]); tiff.set(i0, 8); tiff.set(exif, exifBase); tiff.set(gps, gpsBase);
+    const app1 = new Uint8Array(4 + 6 + tiff.length); app1.set([0xFF, 0xE1, (app1.length - 2) >> 8, (app1.length - 2) & 0xFF]); app1.set([0x45, 0x78, 0x69, 0x66, 0, 0], 4); app1.set(tiff, 10);
+    const j = new Uint8Array(await blob.arrayBuffer()); let resto = 2;
+    while (j[resto] === 0xFF && (j[resto + 1] === 0xE0 || j[resto + 1] === 0xE1)) resto += 2 + ((j[resto + 2] << 8) | j[resto + 3]); // tira APP0/APP1 antigos
+    return new Blob([j.slice(0, 2), app1, j.slice(resto)], { type: 'image/jpeg' });
+  }
+};
+/* Posição atual para a foto (rápida: aceita leitura de até 1 minuto atrás) */
+const gpsAgora = () => new Promise(res => { if (!navigator.geolocation) return res(null); navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lon: p.coords.longitude, prec: p.coords.accuracy }), () => res(null), { enableHighAccuracy: true, maximumAge: 60000, timeout: 15000 }); });
+
 async function comprimirFoto(arq, max = 1600, q = 0.8) {
   const url = URL.createObjectURL(arq);
   try {
@@ -1110,7 +1182,7 @@ async function telaAnimal(id) {
   <div class="cartao"><h2>Captura</h2>
     <div class="linha"><div>${campo('dataCaptura', 'Data', 'date', true, `max="${hoje}"`)}</div><div>${campo('horaCaptura', 'Hora', 'time', false)}</div></div>
     ${sel('coletorId', 'Coletor', equipeOps(r.dataCaptura))}
-    ${frentes.length ? sel('frenteId', 'Frente de supressão', frentes.map(a => [a.id, a.nome + (a.etapa ? ` (${a.etapa})` : '')])) : '<p class="msg aviso">Nenhum polígono de frente de supressão cadastrado: a conferência do ponto de captura fica desligada.</p>'}
+    ${frentes.length ? sel('frenteId', 'Frente de supressão', frentes.map(a => [a.id, a.nome + (a.etapa ? ` (${a.etapa})` : '')])) + '<div id="frNota" class="suave"></div>' : '<p class="msg aviso">Nenhum polígono de frente de supressão cadastrado: a conferência do ponto de captura fica desligada.</p>'}
     ${L('Coordenada de captura', true)}<div id="wCap"></div>
     ${sel('campanha', 'Campanha / fase', C.listas.campanhas)}
     <div class="linha"><div>${sel('metodoTipo', 'Método', ['Direto', 'Indireto'])}</div><div>${sel('tipoRegistro', 'Tipo de registro', ['Primário', 'Secundário'])}</div></div>
@@ -1163,7 +1235,18 @@ async function telaAnimal(id) {
   el.innerHTML = h;
 
   // widgets
-  const wCap = widgetPonto($('#wCap'), r.captura, p => r.captura = p);
+  const wCap = widgetPonto($('#wCap'), r.captura, p => { r.captura = p; frenteAutomatica(p); });
+  /* Frente de supressão escolhida pelo ponto de captura (polígonos do KMZ); dá para trocar à mão */
+  function frenteAutomatica(p) {
+    const sel = $('[data-k="frenteId"]'), nota = $('#frNota'); if (!sel || !p) return;
+    const fr = S.cad.areas.filter(a => a.tipo === 'supressao' && a.ativo !== false).map(a => ({ a, d: Geo.distAteArea(p.lat, p.lon, a) })).filter(x => x.d !== null).sort((x, y) => x.d - y.d);
+    if (!fr.length) return;
+    const dentro = fr.filter(x => x.d === 0);
+    sel.value = fr[0].a.id;
+    nota.innerHTML = dentro.length === 1 ? `✔ Preenchida pelo ponto de captura: dentro de "${esc(fr[0].a.nome)}".`
+      : dentro.length > 1 ? `⚠ O ponto está dentro de ${dentro.length} frentes (${dentro.map(x => esc(x.a.nome)).join(', ')}). Confira qual é a certa.`
+      : `<span style="color:var(--aviso)">⚠ Ponto fora de todas as frentes. Escolhida a mais próxima: "${esc(fr[0].a.nome)}", a ${fmtDist(fr[0].d)}.</span>`;
+  }
   const wSol = widgetPonto($('#wSol'), r.soltura.ponto, p => { r.soltura.ponto = p; mostrarProximas(); });
   widgetEspecie($('#wEsp'), r.especieId, v => { guardarBio(); r.especieId = v; desenharBio(); mostrarProximas(); });
   // biometria: campos conforme o grupo da espécie
@@ -1202,11 +1285,26 @@ async function telaAnimal(id) {
   const desenharFotos = async () => {
     const salvas = original ? await DB.byIndex('fotos', 'rid', original.id) : [];
     fotosBox.innerHTML = '';
-    for (const f of [...salvas, ...fotosNovas]) { const i = document.createElement('img'); i.src = URL.createObjectURL(f.blob); i.title = f.uid; fotosBox.appendChild(i); }
+    for (const f of [...salvas, ...fotosNovas]) { const i = document.createElement('img'); i.src = URL.createObjectURL(f.blob); i.title = f.uid + (f.geo ? ` · ${f.geo.lat.toFixed(5)}, ${f.geo.lon.toFixed(5)} (${f.geo.origem})` : ' · sem posição'); fotosBox.appendChild(i); }
+    const todas = [...salvas, ...fotosNovas];
+    if (todas.length) fotosBox.insertAdjacentHTML('beforeend', `<p class="suave" style="width:100%;margin:4px 0 0">📍 ${todas.filter(f => f.geo).length} de ${todas.length} foto(s) com posição${fotosNovas.some(f => !f.geo) ? ' · as sem posição recebem o ponto da captura ao salvar' : ''}</p>`);
   };
+  /* Cada foto guarda onde e quando foi tirada: posição/data originais do arquivo, se houver;
+     senão o GPS do celular na hora (câmera); senão, na gravação, o ponto da captura */
   const addFotos = async e => {
-    for (const arq of e.target.files) { try { fotosNovas.push({ uid: `${S.disp.devId}-F${Date.now().toString(36)}${uidAleatorio(3)}`, blob: await comprimirFoto(arq), ts: new Date().toISOString() }); } catch { toast('Não foi possível ler uma das fotos.'); } }
-    e.target.value = ''; desenharFotos();
+    const daCamera = e.target.id === 'fCam', arqs = [...e.target.files]; e.target.value = '';
+    const posAgora = daCamera ? gpsAgora() : Promise.resolve(null);
+    for (const arq of arqs) {
+      try {
+        const orig = await Exif.ler(arq), blob = await comprimirFoto(arq);
+        let geo = null, quando = new Date();
+        if (orig.data) { const m = orig.data.match(/(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/); if (m) quando = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]); }
+        if (isFinite(orig.lat)) geo = { lat: orig.lat, lon: orig.lon, prec: null, origem: 'foto' };
+        else { const p = await posAgora; if (p) geo = { ...p, origem: 'gps' }; }
+        fotosNovas.push({ uid: `${S.disp.devId}-F${Date.now().toString(36)}${uidAleatorio(3)}`, blob, ts: quando.toISOString(), geo });
+      } catch { toast('Não foi possível ler uma das fotos.'); }
+    }
+    desenharFotos();
   };
   $('#fCam').onchange = addFotos; $('#fGal').onchange = addFotos; desenharFotos();
 
@@ -1272,7 +1370,12 @@ async function telaAnimal(id) {
       const agora = new Date().toISOString();
       if (!original) { S.disp.ultimo = { campanha: x.campanha, frenteId: x.frenteId, metodo: x.metodo, fitofisionomia: x.fitofisionomia }; x.id = await reservarCodigo(x.dataCaptura); x.dev = S.disp.devId; x.criadoEm = agora; x.criadoPor = u.id; x.criadoPorNome = u.nome; }
       x.atualizadoEm = agora; x.atualizadoPor = u.id;
-      for (const f of fotosNovas) { await DB.put('fotos', { uid: f.uid, rid: x.id, blob: f.blob, ts: f.ts, enviado: false }); x.fotos.push(f.uid); }
+      for (const f of fotosNovas) {
+        const geo = f.geo || (x.captura ? { lat: x.captura.lat, lon: x.captura.lon, prec: x.captura.prec, origem: 'ponto da captura' } : null);
+        const desc = `${x.id} - ${espR(x).cientifico || ''}${geo && geo.origem === 'ponto da captura' ? ' (posicao = ponto da captura)' : ''}`;
+        let blob = f.blob; try { blob = await Exif.gravar(f.blob, { ...(geo || {}), quando: new Date(f.ts), descricao: desc }); } catch { }
+        await DB.put('fotos', { uid: f.uid, rid: x.id, blob, ts: f.ts, geo, enviado: false }); x.fotos.push(f.uid);
+      }
       x.avisos = avisos.map(a => ({ ...a, por: u.id, em: agora }));
       x._ref = refsDe(x);
       const mud2 = original ? diferencas(original, x).map(({ campo, rotulo, de, para }) => ({ campo, rotulo, de, para })) : [];
