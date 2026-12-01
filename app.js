@@ -3,7 +3,7 @@
    Lançamento offline no celular, registro único por animal, validação na hora,
    histórico de alterações e envio confirmado ao OneDrive. */
 
-const VERSAO_APP = '0.7.0';
+const VERSAO_APP = '0.7.3';
 
 /* =========================================================
    Utilidades
@@ -141,7 +141,11 @@ const Geo = {
         const c = ln.getElementsByTagNameNS('*', 'coordinates')[0]; if (!c) continue;
         const pts = fechar(pontos(c)); if (pts.length >= 4) { aneis.push(pts); deLinha = true; }
       }
-      if (aneis.length) out.push({ nome, poligonos: aneis, deLinha });
+      // atributos (vindos de shapefile convertido: ExtendedData/SchemaData/SimpleData ou Data/value)
+      const atributos = {};
+      for (const sd of pm.getElementsByTagNameNS('*', 'SimpleData')) atributos[sd.getAttribute('name')] = sd.textContent.trim();
+      for (const d of pm.getElementsByTagNameNS('*', 'Data')) { const v = d.getElementsByTagNameNS('*', 'value')[0]; if (d.getAttribute('name') && v) atributos[d.getAttribute('name')] = v.textContent.trim(); }
+      if (aneis.length) out.push({ nome, poligonos: aneis, deLinha, atributos });
     }
     return out;
   },
@@ -170,7 +174,7 @@ const Geo = {
    Cadastros padrão (exemplos – substituir pelos reais)
    ========================================================= */
 const PERFIS = { campo: 'Biólogo/auxiliar de campo', vet: 'Veterinário', coordCampo: 'Coordenador de campo', coordTec: 'Coordenador técnico' };
-const TIPOS_AREA = { supressao: 'Frente de supressão', soltura: 'Área de soltura', cetas: 'CETAS', rodovia: 'Trecho monitorado (rodovia)' };
+const TIPOS_AREA = { supressao: 'Frente de supressão', soltura: 'Área de soltura', fitofisionomia: 'Fitofisionomia (mapa de vegetação)', cetas: 'CETAS', rodovia: 'Trecho monitorado (rodovia)' };
 const DESTINOS = {
   aberto: 'Em aberto (aguardando destino)',
   atendimento: 'Em atendimento no CETAS',
@@ -881,9 +885,29 @@ const hashPin = async pin => b64url(await crypto.subtle.digest('SHA-256', new Te
 const temPinCoord = () => S.cad.equipe.some(p => p.perfil === 'coordTec' && p.pinHash);
 async function conferirPin(p, pin) { return !p.pinHash || (await hashPin(pin)) === p.pinHash; }
 
-/* Lê o arquivo de convite. Se o modo muda, guarda o convite e recarrega no banco certo */
-async function abrirConvite(arq) {
-  let c; try { c = JSON.parse(await arq.text()); } catch { return dialogo('<div class="msg erro">Arquivo inválido.</div>'); }
+/* Convite em texto (para mandar como mensagem e colar no app): gzip + base64 */
+const PREFIXO_CONVITE = 'RESGATE-CONVITE:';
+async function conviteParaTexto(obj) {
+  const gz = await new Response(new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  let bin = ''; const u8 = new Uint8Array(gz); for (let i = 0; i < u8.length; i += 8192) bin += String.fromCharCode(...u8.subarray(i, i + 8192));
+  return PREFIXO_CONVITE + btoa(bin);
+}
+async function textoParaConvite(t) {
+  const i = t.indexOf(PREFIXO_CONVITE); if (i < 0) throw new Error('O texto colado não é um convite.');
+  const b64 = t.slice(i + PREFIXO_CONVITE.length).replace(/[^A-Za-z0-9+/=]/g, '');
+  const bin = atob(b64), u8 = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
+  return JSON.parse(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+}
+async function colarConvite() {
+  let txt = '';
+  const ok = await dialogo(`<h3>Colar convite</h3><p class="suave">Copie a mensagem inteira do convite no WhatsApp (segure o dedo sobre ela › Copiar) e cole aqui.</p><textarea id="cvT" rows="5" placeholder="RESGATE-CONVITE:..."></textarea>`,
+    [{ t: 'Cancelar', v: false }, { t: 'Usar convite', v: true, pri: true, antes: () => { txt = $('#cvT').value.trim(); if (!txt) { toast('Cole o texto do convite.'); return false; } } }]);
+  if (!ok) return;
+  try { await abrirConvite(null, await textoParaConvite(txt)); } catch (e) { dialogo(`<div class="msg erro">Não foi possível ler o convite: ${esc(e.message)}. Confira se copiou a mensagem inteira.</div>`); }
+}
+/* Lê o convite (arquivo ou objeto). Se o modo muda, guarda o convite e recarrega no banco certo */
+async function abrirConvite(arq, obj) {
+  let c = obj; if (!c) { try { c = JSON.parse(await arq.text()); } catch { return dialogo('<div class="msg erro">Arquivo inválido.</div>'); } }
   if (c?.formato !== 'resgate-fauna/convite' || !c.cadastros || !c.pessoaId) return dialogo('<div class="msg erro">Este arquivo não é um convite do Resgate de Fauna.</div>');
   const p = c.cadastros.equipe.find(x => x.id === c.pessoaId);
   if (!p) return dialogo('<div class="msg erro">Convite sem a pessoa no cadastro.</div>');
@@ -896,6 +920,12 @@ async function abrirConvite(arq) {
   } catch { return dialogo('<div class="msg erro">O navegador não deixou trocar o modo. Abra o app pelo ícone instalado e tente de novo.</div>'); }
   location.hash = '#inicio'; location.reload();
 }
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-cp],[data-sh]'); if (!b || !dlgConvites.itens) return;
+  const x = dlgConvites.itens[Number(b.dataset.cp ?? b.dataset.sh)];
+  if (b.dataset.cp !== undefined) { try { await navigator.clipboard.writeText(x.t); toast(`Convite de ${x.p.nome} copiado. Cole no WhatsApp.`); } catch { toast('Não foi possível copiar. Use Compartilhar.'); } }
+  else { try { await navigator.share({ text: x.t }); } catch (er) { if (er.name !== 'AbortError') toast('Compartilhar não disponível. Use Copiar.'); } }
+});
 async function aplicarConvite(c) {
   S.cad = migrarCadastros(clone(c.cadastros)); await DB.put('kv', S.cad, 'cadastros');
   S.disp.usuarioId = c.pessoaId; S.disp.travado = true; S.disp.convite = { em: c.geradoEm, por: c.geradoPorNome, modo: c.modo, aplicadoEm: new Date().toISOString() };
@@ -914,12 +944,27 @@ async function dlgConvites() {
     <p class="suave">Cada pessoa recebe um arquivo (por WhatsApp, e-mail ou cabo) e abre no app. O convite define quem usa o aparelho e o modo. Leva também os cadastros atuais. Só gera para quem está ativo e com sigla.</p>
     ${L('Modo')}<select id="cvM"><option value="teste">Modo de teste (dados separados)</option><option value="real">Uso real</option></select>
     <label class="chk" id="cvAL"><input type="checkbox" id="cvA" checked> Ao passar para uso real, apagar os dados de teste do aparelho</label>
+    ${L('Formato')}<select id="cvFmt"><option value="texto">Texto para colar (mais fácil no celular)</option><option value="arquivo">Arquivo .json</option></select>
     <h3>Pessoas</h3>${ativos.map(p => `<label class="chk"><input type="checkbox" data-cv="${esc(p.id)}"> ${esc(p.nome)} <span class="etq">${esc(p.sigla)}</span> <span class="suave">${esc(PERFIS[p.perfil])}</span></label>`).join('') || '<p class="msg aviso">Ninguém ativo com sigla no cadastro.</p>'}`,
     [{ t: 'Cancelar', v: false }, { t: 'Gerar', v: true, pri: true, antes: () => { if (!$$('[data-cv]:checked', $('#dlg')).length) { toast('Escolha ao menos uma pessoa.'); return false; } } }]);
   if (!ok) return;
-  const modo = $('#cvM').value, apagarTeste = modo === 'real' && $('#cvA').checked, ids = $$('[data-cv]:checked', $('#dlg')).map(i => i.dataset.cv);
+  const modo = $('#cvM').value, apagarTeste = modo === 'real' && $('#cvA').checked, ids = $$('[data-cv]:checked', $('#dlg')).map(i => i.dataset.cv), fmt = $('#cvFmt').value;
   atualizarSolturasEquipe(); await salvarCad();
-  const u = usuario(), arquivos = ids.map(id => {
+  const u = usuario();
+  if (fmt === 'texto') {
+    const itens = [];
+    for (const id of ids) {
+      const p = pessoa(id);
+      const t = await conviteParaTexto({ formato: 'resgate-fauna/convite', versao: 1, pessoaId: id, modo, apagarTeste, geradoEm: new Date().toISOString(), geradoPor: u.id, geradoPorNome: u.nome, cadastros: S.cad });
+      itens.push({ p, t: `Convite do app Resgate de Fauna para ${p.nome} (${modo === 'teste' ? 'TESTE' : 'uso real'}). No app: "Colar convite" e cole esta mensagem inteira.\n\n${t}` });
+    }
+    dlgConvites.itens = itens; const grande = itens.some(x => x.t.length > 60000);
+    await dialogo(`<h3>Convites em texto</h3>${grande ? '<div class="msg aviso">Algum convite passou de 60 mil caracteres (limite de uma mensagem do WhatsApp). Para esses, use o formato arquivo.</div>' : ''}
+      <p class="suave">Mande cada texto no privado da pessoa. Use "Compartilhar" para abrir direto o WhatsApp, ou "Copiar" e cole na conversa.</p>
+      ${itens.map((x, i) => `<div class="item" style="cursor:default"><div><b>${esc(x.p.nome)}</b><br><span class="suave">${(x.t.length / 1000).toFixed(1)} mil caracteres</span></div><div style="display:flex;gap:6px"><button class="btn" data-cp="${i}">Copiar</button><button class="btn" data-sh="${i}">Compartilhar</button></div></div>`).join('')}`, [{ t: 'Fechar', v: true, pri: true }]);
+    return;
+  }
+  const arquivos = ids.map(id => {
     const p = pessoa(id);
     const conteudo = JSON.stringify({ formato: 'resgate-fauna/convite', versao: 1, pessoaId: id, modo, apagarTeste, geradoEm: new Date().toISOString(), geradoPor: u.id, geradoPorNome: u.nome, cadastros: S.cad });
     return new File([conteudo], `convite_${p.sigla}_${modo}_${hojeISO()}.json`, { type: 'application/json' });
@@ -939,14 +984,16 @@ async function telaInicio() {
   if (!u) {
     const coords = S.cad.equipe.filter(p => p.ativo && p.perfil === 'coordTec');
     h += `<div class="cartao"><h2>Aparelho ainda não liberado</h2>
-      <p>Para usar o app, abra o <b>arquivo de convite</b> que o coordenador técnico enviou para você (WhatsApp, e-mail…). Salve o arquivo no aparelho e escolha-o aqui:</p>
-      <label class="btn pri bloco">📨 Abrir arquivo de convite<input id="cvF" type="file" accept=".json,application/json" class="oculto"></label></div>
+      <p>Para usar o app, use o <b>convite</b> que o coordenador técnico mandou para você. Se veio como <b>mensagem de texto</b>, copie a mensagem inteira e toque em "Colar convite". Se veio como <b>arquivo</b>, salve-o no aparelho e toque em "Abrir arquivo de convite".</p>
+      <button class="btn pri bloco" id="cvP">📋 Colar convite (texto)</button>
+      <label class="btn bloco">📨 Abrir arquivo de convite<input id="cvF" type="file" accept=".json,application/json" class="oculto"></label></div>
     <details class="cartao"><summary><b>Sou o coordenador técnico</b></summary>
       <select id="selU">${opcoes(coords.map(p => [p.id, p.nome]), '')}</select>
       ${temPinCoord() ? `${L('PIN do coordenador')}<input id="pinU" type="password" inputmode="numeric" autocomplete="off">` : '<p class="suave">Primeiro acesso: depois de entrar, defina seu PIN em Ajustes › Aparelho.</p>'}
       <button class="btn bloco" id="btU">Entrar como coordenador</button></details>`;
     el.innerHTML = h;
     $('#cvF').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) abrirConvite(f); };
+    $('#cvP').onclick = colarConvite;
     $('#btU').onclick = async () => {
       const p = pessoa($('#selU').value); if (!p) return toast('Escolha o coordenador.');
       if (!(await conferirPin(p, $('#pinU')?.value || ''))) return toast('PIN incorreto.');
@@ -1267,7 +1314,7 @@ async function telaAnimal(id) {
     ${sel('campanha', 'Campanha / fase', C.listas.campanhas)}
     <div class="linha"><div>${sel('metodoTipo', 'Método', ['Direto', 'Indireto'])}</div><div>${sel('tipoRegistro', 'Tipo de registro', ['Primário', 'Secundário'])}</div></div>
     ${sel('metodo', 'Metodologia empregada', C.listas.metodologias)}
-    ${sel('fitofisionomia', 'Fitofisionomia', C.listas.fitofisionomias)}
+    ${sel('fitofisionomia', 'Fitofisionomia', [...new Set([...C.listas.fitofisionomias, ...(r.fitofisionomia ? [r.fitofisionomia] : [])])])}<div id="fitoNota" class="suave"></div>
   </div>
   <div class="cartao"><h2>Animal</h2>
     ${L('Espécie', true)}<div id="wEsp"></div>
@@ -1315,7 +1362,16 @@ async function telaAnimal(id) {
   el.innerHTML = h;
 
   // widgets
-  const wCap = widgetPonto($('#wCap'), r.captura, p => { r.captura = p; frenteAutomatica(p); });
+  const wCap = widgetPonto($('#wCap'), r.captura, p => { r.captura = p; frenteAutomatica(p); fitoAutomatica(p); });
+  /* Fitofisionomia pelo mapa de vegetação (polígonos do tipo "Fitofisionomia") */
+  function fitoAutomatica(p) {
+    const sel = $('[data-k="fitofisionomia"]'), nota = $('#fitoNota'); if (!sel || !p) return;
+    const mapa = S.cad.areas.filter(a => a.tipo === 'fitofisionomia' && a.ativo !== false); if (!mapa.length) return;
+    const dentro = mapa.find(a => a.poligonos.some(pg => Geo.dentroAnel(p.lat, p.lon, pg)));
+    if (!dentro) { nota.innerHTML = '<span style="color:var(--aviso)">⚠ Ponto fora do mapa de vegetação: escolha a fitofisionomia à mão.</span>'; return; }
+    if (![...sel.options].some(o => o.value === dentro.classe)) sel.add(new Option(dentro.classe, dentro.classe));
+    sel.value = dentro.classe; nota.innerHTML = `✔ Preenchida pelo mapa de vegetação: ${esc(dentro.classe)}.`;
+  }
   /* Frente de supressão escolhida pelo ponto de captura (polígonos do KMZ); dá para trocar à mão */
   function frenteAutomatica(p) {
     const sel = $('[data-k="frenteId"]'), nota = $('#frNota'); if (!sel || !p) return;
@@ -1807,7 +1863,8 @@ async function cfgAparelho(el) {
       <button class="btn bloco" id="cUs">Trocar usuário</button>
       ${L(usuario()?.pinHash ? 'Alterar meu PIN de coordenador' : 'Definir meu PIN de coordenador (4 a 8 números)')}<input id="pinN" type="password" inputmode="numeric" autocomplete="off"><button class="btn bloco" id="pinS">Salvar PIN</button>`
     : `<p class="suave">Pessoa e modo são definidos pelo coordenador técnico. Para mudar, peça um novo convite.</p>
-      <label class="btn bloco">📨 Abrir novo convite<input id="cvF2" type="file" accept=".json,application/json" class="oculto"></label>
+      <button class="btn bloco" id="cvP2">📋 Colar novo convite (texto)</button>
+      <label class="btn bloco">📨 Abrir novo convite (arquivo)<input id="cvF2" type="file" accept=".json,application/json" class="oculto"></label>
       <details><summary class="suave">Coordenador técnico</summary>${L('PIN')}<input id="pinV" type="password" inputmode="numeric" autocomplete="off"><select id="selV">${opcoes(S.cad.equipe.filter(p => p.ativo && p.perfil === 'coordTec').map(p => [p.id, p.nome]), '')}</select><button class="btn bloco" id="pinE">Entrar como coordenador</button></details>`}</div>
   <div class="cartao"><h2>Identificação do aparelho</h2>
     ${L('Nome do aparelho')}<input id="cN" value="${esc(S.disp.nome)}" placeholder="ex.: Celular da equipe 1">
@@ -1837,6 +1894,7 @@ async function cfgAparelho(el) {
     const pin = $('#pinN').value.trim(); if (!/^\d{4,8}$/.test(pin)) return toast('O PIN deve ter de 4 a 8 números.');
     usuario().pinHash = await hashPin(pin); await salvarCad(); toast('PIN salvo. Ele vai junto nos convites e cadastros.'); telaConfig();
   });
+  $('#cvP2') && ($('#cvP2').onclick = colarConvite);
   $('#cvF2') && ($('#cvF2').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) abrirConvite(f); });
   $('#pinE') && ($('#pinE').onclick = async () => {
     const p = pessoa($('#selV').value); if (!p) return toast('Escolha o coordenador.');
@@ -1931,22 +1989,47 @@ async function cfgEspecies(el) {
 }
 
 async function cfgAreas(el) {
-  el.innerHTML = avisoSoCoord() + `<div class="cartao"><h2>Áreas (${S.cad.areas.length})</h2>
-    ${S.cad.areas.map(a => `<div class="item" data-a="${esc(a.id)}"><div><b>${esc(a.nome)}</b><br><span class="suave">${esc(TIPOS_AREA[a.tipo])}${a.etapa ? ' · ' + esc(a.etapa) : ''} · ${a.poligonos.length} polígono(s)</span></div><span class="etq ${a.ativo === false ? 'anulado' : 'fim'}">${a.ativo === false ? 'inativa' : 'ativa'}</span></div>`).join('') || '<p class="suave">Nenhuma área cadastrada.</p>'}
+  const fitos = S.cad.areas.filter(a => a.tipo === 'fitofisionomia'), mapas = [...new Set(fitos.map(a => a.origem))];
+  el.innerHTML = avisoSoCoord() + `${mapas.length ? `<div class="cartao"><h2>Mapa de vegetação</h2>${mapas.map(m => { const l = fitos.filter(a => a.origem === m); return `<div class="item" style="cursor:default"><div><b>${esc(m)}</b><br><span class="suave">${l.length} polígono(s) · ${[...new Set(l.map(a => a.classe))].map(esc).join(', ')}</span></div>${ehCoordTec() ? `<button class="etq" data-rmapa="${esc(m)}" style="border:0">remover</button>` : ''}</div>`; }).join('')}</div>` : ''}
+  <div class="cartao"><h2>Áreas (${S.cad.areas.length - fitos.length})</h2>
+    ${S.cad.areas.filter(a => a.tipo !== 'fitofisionomia').map(a => `<div class="item" data-a="${esc(a.id)}"><div><b>${esc(a.nome)}</b><br><span class="suave">${esc(TIPOS_AREA[a.tipo])}${a.etapa ? ' · ' + esc(a.etapa) : ''} · ${a.poligonos.length} polígono(s)</span></div><span class="etq ${a.ativo === false ? 'anulado' : 'fim'}">${a.ativo === false ? 'inativa' : 'ativa'}</span></div>`).join('') || '<p class="suave">Nenhuma área cadastrada.</p>'}
     ${ehCoordTec() ? `<h3>Importar polígonos (KML ou KMZ do Google Earth)</h3>
       ${L('Tipo das áreas do arquivo')}<select id="aT">${opcoes(Object.entries(TIPOS_AREA), 'supressao', '')}</select>
       ${L('Etapa (opcional)')}<input id="aE" placeholder="ex.: Etapa 2">
       <label class="btn pri bloco">Escolher arquivo KML/KMZ<input id="aF" type="file" accept=".kml,.kmz" class="oculto"></label>
-      <p class="suave">Cada polígono (Placemark) do arquivo vira uma área, com o nome que tem no Google Earth. Toque em uma área para ativar/desativar ou renomear.</p>` : ''}</div>`;
+      <p class="suave">Cada polígono (Placemark) do arquivo vira uma área, com o nome que tem no Google Earth. Toque em uma área para ativar/desativar ou renomear.</p>
+      <p class="suave"><b>Mapa de vegetação:</b> escolha o tipo "Fitofisionomia". Se o mapa estiver em shapefile (.shp), abra no Google Earth Pro ou no QGIS e salve como KMZ/KML; o app pergunta de qual campo vem a classe.</p>` : ''}</div>`;
   if (!ehCoordTec()) return;
+  $$('[data-rmapa]').forEach(b => b.onclick = async () => { if (!(await confirmar(`Remover o mapa de vegetação "${esc(b.dataset.rmapa)}"? A lista de fitofisionomias não muda.`, 'Remover'))) return; S.cad.areas = S.cad.areas.filter(a => !(a.tipo === 'fitofisionomia' && a.origem === b.dataset.rmapa)); await salvarCad(); telaConfig(); });
   $('#aF').onchange = async ev => {
     const f = ev.target.files[0]; if (!f) return;
     try {
       const textos = /\.kmz$/i.test(f.name) ? await Geo.lerKMZ(await f.arrayBuffer()) : [await f.text()];
       const l = textos.flatMap(t => Geo.lerKML(t));
       if (!l.length) return dialogo(`<div class="msg erro">Nenhuma área encontrada em ${esc(f.name)}.</div><p>O app procura polígonos e caminhos fechados (com pelo menos 3 pontos). Se o arquivo tiver só pontos (alfinetes), mande-o para ajuste.</p>`);
-      const linhas = l.filter(a => a.deLinha).map(a => a.nome);
-      for (const a of l) S.cad.areas.push({ id: 'A' + Date.now().toString(36) + uidAleatorio(2), nome: a.nome, tipo: $('#aT').value, etapa: $('#aE').value.trim(), poligonos: a.poligonos, ativo: true, origem: f.name });
+      const linhas = l.filter(a => a.deLinha).map(a => a.nome), tipo = $('#aT').value, etapa = $('#aE').value.trim();
+      if (tipo === 'fitofisionomia') {
+        // escolher de qual campo vem a classe de vegetação
+        const campos = ['(nome do polígono)', ...new Set(l.flatMap(a => Object.keys(a.atributos || {})))];
+        const amostra = c => [...new Set(l.map(a => c === '(nome do polígono)' ? a.nome : a.atributos?.[c]).filter(Boolean))];
+        const sugerido = campos.find(c => /fito|veget|classe|uso|cobert/i.test(c)) || campos[0];
+        const ok = await dialogo(`<h3>Mapa de vegetação</h3><p>${l.length} polígono(s) em ${esc(f.name)}. De qual campo vem a fitofisionomia?</p>
+          <select id="fCampo">${opcoes(campos.map(c => [c, `${c} – ex.: ${amostra(c).slice(0, 3).join(', ')}`]), sugerido, '')}</select>
+          <p class="suave">As classes encontradas entram na lista de fitofisionomias. Ao ler o ponto de captura, o app preenche a fitofisionomia pelo polígono em que o ponto cai.</p>`, [{ t: 'Cancelar', v: false }, { t: 'Importar', v: true, pri: true }]);
+        if (!ok) return;
+        const campo = $('#fCampo').value, classes = new Set();
+        S.cad.areas = S.cad.areas.filter(a => !(a.tipo === 'fitofisionomia' && a.origem === f.name)); // reimportar o mesmo arquivo substitui
+        for (const a of l) {
+          const classe = (campo === '(nome do polígono)' ? a.nome : a.atributos?.[campo] || '').trim(); if (!classe) continue;
+          classes.add(classe);
+          S.cad.areas.push({ id: 'A' + Date.now().toString(36) + uidAleatorio(3), nome: classe, classe, tipo, etapa, poligonos: a.poligonos, ativo: true, origem: f.name });
+        }
+        const novas = [...classes].filter(c => !S.cad.listas.fitofisionomias.includes(c)); S.cad.listas.fitofisionomias.push(...novas);
+        await salvarCad();
+        await dialogo(`<p>${l.length} polígono(s) importado(s), ${classes.size} classe(s): ${[...classes].map(esc).join(', ')}.</p>${novas.length ? `<p class="suave">Incluídas na lista de fitofisionomias: ${novas.map(esc).join(', ')}.</p>` : ''}`);
+        return telaConfig();
+      }
+      for (const a of l) S.cad.areas.push({ id: 'A' + Date.now().toString(36) + uidAleatorio(2), nome: a.nome, tipo, etapa, poligonos: a.poligonos, ativo: true, origem: f.name });
       await salvarCad(); toast(`${l.length} área(s) importada(s).`, 4000);
       if (linhas.length) await dialogo(`<p>${l.length} área(s) importada(s).</p><div class="msg aviso">${linhas.length} delas estavam desenhadas como <b>caminho</b> (linha) e foram fechadas automaticamente: ${linhas.map(esc).join(', ')}. Confira no mapa de solturas se ficaram certas.</div>`);
       telaConfig();
@@ -2015,11 +2098,11 @@ async function cfgDados(el) {
     <p class="suave">Use quando não houver sinal por vários dias: gera um arquivo com todos os lançamentos e fotos deste celular para enviar por WhatsApp, e-mail ou cabo. O coordenador importa o arquivo no celular ou computador dele.</p>
     <button class="btn pri bloco" id="dD">⤓ Arquivo do dia (o que falta enviar)</button>
     <button class="btn bloco" id="dB">⤓ Gerar backup completo deste celular</button>
-    <label class="btn bloco">⤒ Importar pacote(s) de outro aparelho<input id="dI" type="file" accept=".json,application/json" multiple class="oculto"></label></div>
+    ${ehCoordTec() || ehVet() ? `<label class="btn bloco">⤒ Importar pacote(s) de outro aparelho<input id="dI" type="file" accept=".json,application/json" multiple class="oculto"></label>` : '<p class="suave">Importar pacotes de outros aparelhos: só coordenador técnico e veterinários.</p>'}</div>
   <div class="cartao"><h2>Cadastros</h2>
     <p class="suave">Versão ${S.cad.versao} · atualizada em ${fmtDataHora(S.cad.atualizadoEm)} por ${esc(S.cad.atualizadoPor)}</p>
-    <button class="btn bloco" id="dCe">⤓ Exportar cadastros</button>
-    <label class="btn bloco">⤒ Importar cadastros<input id="dCi" type="file" accept=".json,application/json" class="oculto"></label></div>`;
+    ${ehCoordTec() ? `<button class="btn bloco" id="dCe">⤓ Exportar cadastros</button>
+    <label class="btn bloco">⤒ Importar cadastros<input id="dCi" type="file" accept=".json,application/json" class="oculto"></label>` : '<p class="suave">Os cadastros deste aparelho chegam pelo convite do coordenador técnico ou pelo OneDrive.</p>'}</div>`;
   $('#dP').onclick = () => baixar(`conferencia_resgate_${hojeISO()}.csv`, csv(linhasPlanilha(S.animais)), 'text/csv;charset=utf-8');
   $('#dF').onclick = () => baixar(`indice_fichas_${hojeISO()}.csv`, csv(linhasFichas()), 'text/csv;charset=utf-8');
   $('#nFc') && ($('#nFc').onclick = async () => { if (!(await confirmar('Numerar as fichas clínicas sem número, em ordem de atendimento? Faça isso só neste aparelho e depois de consolidar.', 'Numerar'))) return; const t = await atribuirNumFicha(); toast(`${t} ficha(s) numerada(s).`); Sync.tentarAutomatico(); telaConfig(); });
@@ -2034,17 +2117,17 @@ async function cfgDados(el) {
   });
   $('#dD').onclick = gerarArquivoDoDia;
   $('#dB').onclick = async () => { toast('Gerando…'); const p = await pacoteCompleto(); await compartilharOuBaixar(`backup_${S.disp.devId}_${hojeISO()}.json`, JSON.stringify(p), 'application/json'); };
-  $('#dI').onchange = async ev => {
+  $('#dI') && ($('#dI').onchange = async ev => {
     let tot = { novos: 0, conflitos: 0, registros: 0, cadNovo: 0 };
     for (const f of ev.target.files) { try { const r = await importarPacote(JSON.parse(await f.text())); for (const k of ['novos', 'conflitos', 'registros']) tot[k] += r[k]; tot.cadNovo = Math.max(tot.cadNovo, r.cadNovo); } catch (e) { toast(`${f.name}: ${e.message}`, 5000); } }
     dialogo(`<p>${tot.novos} lançamento(s) novo(s) em ${tot.registros} registro(s).${tot.conflitos ? `<br><b style="color:var(--erro)">${tot.conflitos} conflito(s) de numeração</b> – veja na tela inicial.` : ''}${tot.cadNovo ? `<br><b>Os pacotes usam cadastros mais novos (v${tot.cadNovo}) que os deste aparelho (v${S.cad.versao}).</b> Atualize os cadastros.` : ''}</p>`);
-  };
-  $('#dCe').onclick = async () => { if (ehCoordTec()) { atualizarSolturasEquipe(); await salvarCad(); } baixar(`cadastros_v${S.cad.versao}.json`, JSON.stringify(S.cad, null, 1), 'application/json'); };
-  $('#dCi').onchange = async ev => {
+  });
+  $('#dCe') && ($('#dCe').onclick = async () => { if (ehCoordTec()) { atualizarSolturasEquipe(); await salvarCad(); } baixar(`cadastros_v${S.cad.versao}.json`, JSON.stringify(S.cad, null, 1), 'application/json'); });
+  $('#dCi') && ($('#dCi').onchange = async ev => {
     const f = ev.target.files[0]; if (!f) return;
     try { const c = JSON.parse(await f.text()); if (!c.equipe || !c.especies || !c.listas) throw new Error('arquivo não é de cadastros'); if (!(await confirmar(`Substituir os cadastros deste celular pela versão ${c.versao} (${fmtDataHora(c.atualizadoEm)})?`))) return; S.cad = c; await DB.put('kv', c, 'cadastros'); toast('Cadastros importados.'); telaConfig(); }
     catch (e) { toast('Erro: ' + e.message, 5000); }
-  };
+  });
 }
 
 /* =========================================================

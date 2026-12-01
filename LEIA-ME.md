@@ -1,5 +1,5 @@
 # Aplicativo de Resgate de Fauna – Mina Saivá
-Protótipo · versão 0.7.0 · 01/12/2026
+Protótipo · versão 0.7.3 · 01/12/2026
 
 ## O que já funciona
 
@@ -50,6 +50,11 @@ Protótipo · versão 0.7.0 · 01/12/2026
 - **Frente de supressão automática:** ao ler o GPS ou digitar o ponto de captura, o app escolhe sozinho a frente em cujo polígono o ponto cai (polígonos do KMZ, em Ajustes › Áreas). Dá para trocar à mão.
   - Se o ponto estiver fora de todas as frentes, o app sugere a mais próxima, mostra a distância e pede justificativa ao salvar.
   - Se o ponto cair em duas frentes sobrepostas, o app avisa para conferir.
+- **Fitofisionomia automática:** em Ajustes › Áreas, importe o mapa de vegetação (KML/KMZ) com o tipo **"Fitofisionomia"**.
+  - O app pergunta de qual campo vem a classe. Isso serve para mapas convertidos de shapefile, em que a classe fica num atributo.
+  - As classes encontradas entram na lista de fitofisionomias.
+  - Ao ler o ponto de captura, a fitofisionomia é preenchida pelo polígono em que o ponto cai, e dá para trocar à mão.
+  - **Mapa em shapefile:** abra no Google Earth Pro ou no QGIS e salve como KMZ. O DOC 05 - ARQUIVOS VETORIAIS.zip deve ter o mapa do estudo.
 - **Fotos georreferenciadas:** cada foto sai do app com a coordenada, a data/hora e a descrição (código + espécie) gravadas dentro do arquivo (EXIF). Ela abre no lugar certo no Google Earth, no QGIS e no OneDrive. A posição vem, nesta ordem:
   1. da própria foto, quando o celular manteve o GPS no arquivo;
   2. do GPS do celular no momento da foto (botão Câmera);
@@ -91,11 +96,20 @@ A ficha segue o modelo "Ficha de Atendimento Médico-Veterinário – Mina Saiv�
 
 - **Aparelho novo:** abre bloqueado, na tela "Aparelho ainda não liberado". A pessoa não escolhe o próprio nome.
 - **Gerar convites:** em **Ajustes › Equipe › Gerar convites**, o coordenador técnico escolhe as pessoas e o modo (**teste** ou **uso real**). O app gera um arquivo por pessoa, para mandar por WhatsApp, e-mail ou cabo.
+- **Dois formatos de convite:**
+  - **Texto para colar** (padrão, mais fácil no celular): você manda o texto como mensagem no WhatsApp, e a pessoa copia a mensagem inteira e toca em "Colar convite" no app.
+  - **Arquivo .json:** a pessoa salva o arquivo e o abre pelo app.
 - **O que o convite leva:** a pessoa, o modo e os cadastros atuais (equipe, espécies, áreas, listas e as solturas da equipe).
 - **Na equipe:** cada um abre o convite no app. O aparelho fica travado naquela pessoa e naquele modo. A equipe **não** troca de usuário nem de modo: só um novo convite muda.
 - **Passar para o uso real:** um convite "uso real" pode apagar automaticamente os dados de teste do aparelho (opção marcada por padrão).
 - **PIN do coordenador:** é definido em Ajustes › Aparelho. Com ele, o coordenador entra em qualquer aparelho (opção "Sou o coordenador técnico"). O PIN vai junto nos convites, guardado de forma cifrada.
   - **Limitação:** o PIN impede o uso casual, mas não é uma senha forte. Use 6 a 8 números e não compartilhe.
+- **Permissões em Ajustes:**
+  - **Equipe, Espécies, Áreas e Listas e limites:** só o coordenador técnico edita.
+  - **Importar e exportar cadastros:** só o coordenador técnico.
+  - **Importar pacotes de outros aparelhos:** coordenador técnico e veterinários.
+  - **Nº de campo e numeração de FC:** só o coordenador técnico.
+  - **Exportar planilhas, gerar o arquivo do dia e o backup:** todos.
 - **Quem pode participar:** só quem recebe convite. Pessoas desativadas no cadastro ficam bloqueadas quando os cadastros atualizados chegam ao aparelho.
 
 ## Modo de teste (versão 0.6)
