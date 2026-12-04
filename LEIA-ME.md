@@ -1,5 +1,5 @@
 # Aplicativo de Resgate de Fauna – Mina Saivá
-Protótipo · versão 0.7.3 · 01/12/2026
+Protótipo · versão 0.8.0 · 04/12/2026
 
 ## O que já funciona
 
@@ -59,6 +59,14 @@ Protótipo · versão 0.7.3 · 01/12/2026
   1. da própria foto, quando o celular manteve o GPS no arquivo;
   2. do GPS do celular no momento da foto (botão Câmera);
   3. do ponto da captura, quando não há outra. Nesse caso a descrição da foto avisa.
+- **Soltura por outra pessoa, em outro celular** (tela inicial › 🕊 Registrar soltura):
+  - **Como registrar:** quem solta digita o código da etiqueta (ex.: PA-011226-01) ou o ID e confere a espécie. Lê o GPS (a área de soltura é escolhida pelo polígono), escolhe o responsável, tira fotos e salva no próprio celular.
+  - **Junção com a captura:** na consolidação, a soltura se junta sozinha ao registro de quem capturou, sem conflito e sem apagar nada da captura. O registro mostra quem registrou a soltura e em qual aparelho.
+  - **O que o coordenador vê:**
+    - "Solturas aguardando a captura", quando a soltura chega antes da captura;
+    - "Espécie diferente entre captura e soltura", quando quem soltou registrou outra espécie.
+  - **No celular de quem capturou:** o animal sai da lista "sem destino" quando o coordenador publica os cadastros com as solturas da equipe.
+- **Mapa de solturas com zoom:** pinça com dois dedos, roda do mouse ou botões ＋/−, arrastar para mover, ⤢ para ver tudo e ◎ para centralizar em você. Ao aproximar, os pontos mostram o ID. Tocando num ponto, aparecem ID, data e distância.
 - **Solturas por espécie** (tela inicial › 🗺 Solturas), para consulta em campo sem sinal:
   - **Lista:** todas as solturas conhecidas da espécie, cada uma com data, distância e direção a partir de onde você está (ex.: "22 m para SE").
   - **Mapa simples, sem internet:** área de soltura, pontos das solturas, círculo do raio mínimo em volta de cada ponto e a sua posição.

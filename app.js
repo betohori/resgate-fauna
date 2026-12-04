@@ -3,7 +3,7 @@
    Lançamento offline no celular, registro único por animal, validação na hora,
    histórico de alterações e envio confirmado ao OneDrive. */
 
-const VERSAO_APP = '0.7.3';
+const VERSAO_APP = '0.8.0';
 
 /* =========================================================
    Utilidades
@@ -552,32 +552,83 @@ function rumo(lat1, lon1, lat2, lon2) {
 const fmtDist = d => d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1).replace('.', ',')} km`;
 const linkMapa = (lat, lon) => `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}`;
 
-/* Mapa simples, sem internet: áreas de soltura, solturas da espécie com o raio mínimo e a posição atual */
-function svgMapaSolturas(lista, pos) {
+/* Mapa sem internet, com zoom (pinça, roda do mouse, ＋/−) e arrastar:
+   áreas de soltura, solturas da espécie com o raio mínimo e a posição atual */
+function mapaSolturas(cont, lista, pos) {
   const P = S.cad.parametros, areas = S.cad.areas.filter(a => a.tipo === 'soltura' && a.ativo !== false);
   const pts = [...lista.map(s => [s.lat, s.lon]), ...areas.flatMap(a => a.poligonos.flat().map(([lo, la]) => [la, lo]))];
   if (pos) pts.push([pos.lat, pos.lon]);
-  if (!pts.length) return '<p class="suave">Sem solturas nem área de soltura cadastrada para desenhar.</p>';
+  if (!pts.length) { cont.innerHTML = '<p class="suave">Sem solturas nem área de soltura cadastrada para desenhar.</p>'; return; }
   const lat0 = pts.reduce((s, p) => s + p[0], 0) / pts.length, kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110574;
-  const xy = (la, lo) => [lo * kx, -la * ky];
-  const xs = pts.map(p => xy(...p)[0]), ys = pts.map(p => xy(...p)[1]);
-  let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const marg = Math.max(P.espacamentoSolturaM * 1.5, (x1 - x0) * 0.08, (y1 - y0) * 0.08, 20);
-  x0 -= marg; x1 += marg; y0 -= marg; y1 += marg;
-  const W = 600, H = 380, k = Math.min(W / (x1 - x0), H / (y1 - y0)), ox = (W - (x1 - x0) * k) / 2, oy = (H - (y1 - y0) * k) / 2;
-  const T = (la, lo) => { const [x, y] = xy(la, lo); return [ox + (x - x0) * k, oy + (y - y0) * k]; };
+  const XY = (la, lo) => [lo * kx, -la * ky];
+  const xs = pts.map(p => XY(...p)[0]), ys = pts.map(p => XY(...p)[1]);
+  const marg = Math.max(P.espacamentoSolturaM * 1.5, (Math.max(...xs) - Math.min(...xs)) * 0.08, (Math.max(...ys) - Math.min(...ys)) * 0.08, 20);
+  const B = { x0: Math.min(...xs) - marg, x1: Math.max(...xs) + marg, y0: Math.min(...ys) - marg, y1: Math.max(...ys) + marg };
+  const bt = (z, t, tit) => `<button type="button" data-z="${z}" title="${tit}" style="width:40px;height:40px;border-radius:8px;border:1px solid var(--linha);background:#fff;font:600 18px system-ui;color:var(--texto)">${t}</button>`;
+  cont.innerHTML = `<div style="position:relative"><svg style="width:100%;display:block;touch-action:none;user-select:none;background:#fbfaf6;border:1px solid var(--linha);border-radius:10px;cursor:grab"></svg>
+    <div style="position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:6px">${bt('+', '＋', 'Aproximar')}${bt('-', '−', 'Afastar')}${bt('fit', '⤢', 'Ver tudo')}${pos ? bt('eu', '◎', 'Centralizar em mim') : ''}</div></div>
+    <div data-info class="suave" style="min-height:1.5em;margin-top:4px">Toque num ponto para ver o ID. Use dois dedos (ou a roda do mouse) para o zoom e arraste para mover.</div>
+    <p class="suave" style="margin-top:2px"><span style="color:#b3261e">●</span> solturas do app · <span style="color:#7a4b00">●</span> Etapa 1 · <span style="color:#b3261e;opacity:.5">◯</span> raio mínimo de ${P.espacamentoSolturaM} m · <span style="color:#1a73e8">●</span> você · <span style="color:#2f6e52">▰</span> área de soltura</p>`;
+  const svg = $('svg', cont), info = $('[data-info]', cont);
+  let W = 0, H = 0, k = 1, x0 = 0, y0 = 0, kFit = 1;
+  const T = (la, lo) => { const [X, Y] = XY(la, lo); return [(X - x0) * k, (Y - y0) * k]; };
   const f = n => n.toFixed(1);
-  let g = '';
-  for (const a of areas) for (const anel of a.poligonos) g += `<polygon points="${anel.map(([lo, la]) => T(la, lo).map(f).join(',')).join(' ')}" fill="#cfe8d6" stroke="#2f6e52" stroke-width="1.5"><title>${esc(a.nome)}</title></polygon>`;
-  const raio = P.espacamentoSolturaM * k;
-  for (const s of lista) { const [x, y] = T(s.lat, s.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="${f(Math.max(raio, 2))}" fill="#b3261e" fill-opacity=".12" stroke="#b3261e" stroke-opacity=".35"/>`; }
-  for (const s of lista) { const [x, y] = T(s.lat, s.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="4" fill="${s.origem === 'Etapa 1' ? '#7a4b00' : '#b3261e'}" stroke="#fff" stroke-width="1"><title>${esc(s.rot)} – ${fmtData(s.data)}</title></circle>`; }
-  if (pos) { const [x, y] = T(pos.lat, pos.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="${f(Math.max((pos.prec || 0) * k, 6))}" fill="#1a73e8" fill-opacity=".15"/><circle cx="${f(x)}" cy="${f(y)}" r="6" fill="#1a73e8" stroke="#fff" stroke-width="2"><title>Você</title></circle>`; }
-  const alvo = (x1 - x0) / 4, nice = [5, 10, 20, 30, 50, 100, 200, 300, 500, 1000, 2000, 5000].reduce((a, b) => Math.abs(b - alvo) < Math.abs(a - alvo) ? b : a);
-  g += `<g transform="translate(14,${H - 16})"><rect x="0" y="-5" width="${f(nice * k)}" height="5" fill="#1d1d1b"/><text x="0" y="-9" font-size="12" fill="#1d1d1b">${fmtDist(nice)}</text></g>`;
-  g += `<g transform="translate(${W - 22},26)"><path d="M0,-14 L7,6 L0,1 L-7,6 Z" fill="#1d1d1b"/><text x="0" y="20" font-size="12" text-anchor="middle" fill="#1d1d1b">N</text></g>`;
-  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#fbfaf6;border:1px solid var(--linha);border-radius:10px">${g}</svg>
-    <p class="suave"><span style="color:#b3261e">●</span> solturas do app · <span style="color:#7a4b00">●</span> Etapa 1 · <span style="color:#b3261e;opacity:.5">◯</span> raio mínimo de ${P.espacamentoSolturaM} m · <span style="color:#1a73e8">●</span> você · <span style="color:#2f6e52">▰</span> área de soltura</p>`;
+  function ajustar() {
+    W = svg.clientWidth || 600; H = Math.round(Math.min(520, Math.max(300, W * 0.75)));
+    svg.setAttribute('height', H); svg.style.height = H + 'px';
+    kFit = k = Math.min(W / (B.x1 - B.x0), H / (B.y1 - B.y0));
+    x0 = (B.x0 + B.x1) / 2 - W / 2 / k; y0 = (B.y0 + B.y1) / 2 - H / 2 / k; desenhar();
+  }
+  function desenhar() {
+    let g = '';
+    for (const a of areas) for (const anel of a.poligonos) g += `<polygon points="${anel.map(([lo, la]) => T(la, lo).map(f).join(',')).join(' ')}" fill="#cfe8d6" stroke="#2f6e52" stroke-width="1.5"/>`;
+    const raio = P.espacamentoSolturaM * k, rotulos = raio > 22;
+    for (const s of lista) { const [x, y] = T(s.lat, s.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="${f(Math.max(raio, 2))}" fill="#b3261e" fill-opacity=".12" stroke="#b3261e" stroke-opacity=".35"/>`; }
+    for (const s of lista) {
+      const [x, y] = T(s.lat, s.lon);
+      g += `<circle cx="${f(x)}" cy="${f(y)}" r="5" fill="${s.origem === 'Etapa 1' ? '#7a4b00' : '#b3261e'}" stroke="#fff" stroke-width="1.5"/>`;
+      if (rotulos) g += `<text x="${f(x + 7)}" y="${f(y - 6)}" font-size="11" font-family="system-ui" fill="#1d1d1b" stroke="#fbfaf6" stroke-width="3" paint-order="stroke">${esc(s.rot)}</text>`;
+    }
+    if (pos) { const [x, y] = T(pos.lat, pos.lon); g += `<circle cx="${f(x)}" cy="${f(y)}" r="${f(Math.max((pos.prec || 0) * k, 7))}" fill="#1a73e8" fill-opacity=".15"/><circle cx="${f(x)}" cy="${f(y)}" r="7" fill="#1a73e8" stroke="#fff" stroke-width="2"/>`; }
+    const alvo = W / 4 / k, nice = [1, 2, 5, 10, 20, 30, 50, 100, 200, 300, 500, 1000, 2000, 5000].reduce((a, b) => Math.abs(b - alvo) < Math.abs(a - alvo) ? b : a);
+    g += `<g transform="translate(12,${H - 14})"><rect x="0" y="-5" width="${f(nice * k)}" height="5" fill="#1d1d1b"/><text x="0" y="-9" font-size="12" font-family="system-ui" fill="#1d1d1b">${fmtDist(nice)}</text></g>`;
+    g += `<g transform="translate(24,28)"><path d="M0,-14 L7,6 L0,1 L-7,6 Z" fill="#1d1d1b"/><text x="0" y="20" font-size="12" text-anchor="middle" font-family="system-ui" fill="#1d1d1b">N</text></g>`;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = g;
+  }
+  function zoom(fator, sx = W / 2, sy = H / 2) {
+    const X = x0 + sx / k, Y = y0 + sy / k;
+    k = Math.min(Math.max(k * fator, kFit / 4), 60); x0 = X - sx / k; y0 = Y - sy / k; desenhar();
+  }
+  function tocar(sx, sy) {
+    let melhor = null, dm = 22;
+    for (const s of lista) { const [x, y] = T(s.lat, s.lon), d = Math.hypot(x - sx, y - sy); if (d < dm) { dm = d; melhor = s; } }
+    info.innerHTML = melhor ? `<b>${esc(melhor.rot)}</b> · ${fmtData(melhor.data)} · ${esc(melhor.origem)}${pos ? ` · ${fmtDist(Geo.distM(pos.lat, pos.lon, melhor.lat, melhor.lon))} de você` : ''}` : info.innerHTML;
+  }
+  // gestos: um dedo arrasta, dois dedos fazem zoom; roda do mouse; duplo clique aproxima
+  const ptrs = new Map(); let moveu = 0;
+  const ponto = e => { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  svg.addEventListener('pointerdown', e => { try { svg.setPointerCapture(e.pointerId); } catch { } ptrs.set(e.pointerId, ponto(e)); moveu = 0; svg.style.cursor = 'grabbing'; });
+  svg.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId)) return;
+    const ant = ptrs.get(e.pointerId), cur = ponto(e);
+    if (ptrs.size === 1) { x0 -= (cur[0] - ant[0]) / k; y0 -= (cur[1] - ant[1]) / k; moveu += Math.hypot(cur[0] - ant[0], cur[1] - ant[1]); desenhar(); }
+    else if (ptrs.size === 2) {
+      const outro = [...ptrs.entries()].find(([id]) => id !== e.pointerId)[1];
+      const d0 = Math.hypot(ant[0] - outro[0], ant[1] - outro[1]), d1 = Math.hypot(cur[0] - outro[0], cur[1] - outro[1]);
+      if (d0 > 0) zoom(d1 / d0, (cur[0] + outro[0]) / 2, (cur[1] + outro[1]) / 2); moveu += 99;
+    }
+    ptrs.set(e.pointerId, cur);
+  });
+  const soltar = e => { if (ptrs.has(e.pointerId) && ptrs.size === 1 && moveu < 6) tocar(...ponto(e)); ptrs.delete(e.pointerId); if (!ptrs.size) svg.style.cursor = 'grab'; };
+  svg.addEventListener('pointerup', soltar); svg.addEventListener('pointercancel', e => ptrs.delete(e.pointerId));
+  svg.addEventListener('wheel', e => { e.preventDefault(); const [sx, sy] = ponto(e); zoom(e.deltaY < 0 ? 1.25 : 0.8, sx, sy); }, { passive: false });
+  svg.addEventListener('dblclick', e => { const [sx, sy] = ponto(e); zoom(2, sx, sy); });
+  $$('[data-z]', cont).forEach(b => b.onclick = () => {
+    const z = b.dataset.z;
+    if (z === '+') zoom(1.6); else if (z === '-') zoom(1 / 1.6); else if (z === 'fit') ajustar();
+    else if (z === 'eu' && pos) { const [X, Y] = XY(pos.lat, pos.lon); k = Math.max(k, kFit * 4); x0 = X - W / 2 / k; y0 = Y - H / 2 / k; desenhar(); }
+  });
+  requestAnimationFrame(ajustar);
 }
 /* "Posso soltar aqui?" */
 function avaliarPontoSoltura(lista, pos) {
@@ -661,7 +712,7 @@ function linhasPlanilha(lista) {
   const num = v => (v === '' || v == null || !isFinite(v)) ? '' : String(v).replace('.', ',');
   const rows = [cab];
   for (const r of [...lista].sort((a, b) => ((a.numCampo || 1e9) - (b.numCampo || 1e9)) || (a.dataCaptura + a.criadoEm).localeCompare(b.dataCaptura + b.criadoEm))) {
-    if (r.anulado) continue;
+    if (r.anulado || r.externo) continue;
     const e = espR(r), R = r._ref || {}, c = r.captura || {}, sp = r.soltura?.ponto || {};
     const uc = isFinite(c.lat) ? Geo.paraUTM(c.lat, c.lon) : {}, us = isFinite(sp.lat) ? Geo.paraUTM(sp.lat, sp.lon) : {};
     const mes = r.dataCaptura ? Number(r.dataCaptura.slice(5, 7)) : 0;
@@ -692,7 +743,7 @@ const CAB_IAT = [
 function linhasIAT(lista, soColecao = false) {
   const P = S.cad.parametros, rows = [...CAB_IAT];
   const ordem = a => (a.numCampo ? String(a.numCampo).padStart(6, '0') : 'Z') + a.dataCaptura + (a.horaCaptura || '') + a.criadoEm;
-  for (const r of [...lista].filter(a => !a.anulado && (!soColecao || a.colecao?.destinado)).sort((a, b) => ordem(a).localeCompare(ordem(b)))) {
+  for (const r of [...lista].filter(a => !a.anulado && !a.externo && (!soColecao || a.colecao?.destinado)).sort((a, b) => ordem(a).localeCompare(ordem(b)))) {
     const e = espR(r), c = r.captura || {}, sp = r.soltura?.ponto, sol = r.destino.tipo === 'soltura' && sp;
     const uc = isFinite(c.lat) ? Geo.paraUTM(c.lat, c.lon) : {}, us = sol ? Geo.paraUTM(sp.lat, sp.lon) : null;
     const mes = Number((r.dataCaptura || '').slice(5, 7));
@@ -711,7 +762,7 @@ async function atribuirNumCampo(ateData) {
   const P = S.cad.parametros, u = usuario();
   let n = Math.max(Number(P.proximoNumCampo) || 1, ...S.animais.map(a => (a.numCampo || 0) + 1));
   const chave = a => a.dataCaptura + (a.horaCaptura || '') + a.criadoEm;
-  const fila = S.animais.filter(a => !a.anulado && !a.conflito && !a.numCampo && a.dataCaptura <= ateData).sort((a, b) => chave(a).localeCompare(chave(b)));
+  const fila = S.animais.filter(a => !a.anulado && !a.conflito && !a.externo && !a.numCampo && a.dataCaptura <= ateData).sort((a, b) => chave(a).localeCompare(chave(b)));
   for (const a of fila) {
     const snap = { ...clone(a), numCampo: n, atualizadoEm: new Date().toISOString(), atualizadoPor: u.id };
     await registrarEvento({ tipo: 'alterar', rid: a.id, snap, antes: a, mud: [{ campo: 'numCampo', rotulo: 'Nº de campo (IAT)', de: '', para: `ID ${padID(n)}` }], motivo: 'Atribuição do Nº de campo na consolidação' });
@@ -803,7 +854,8 @@ async function importarPacote(p) {
     const criador = ev.snap?.dev || ev.dev;
     const dono = criadores.get(ev.rid);
     let rid = ev.rid;
-    if (dono && dono !== criador) { rid = `${ev.rid}-CONFLITO-${criador}`; if (ev.tipo === 'criar') conflitos++; }
+    // soltura registrada por outra pessoa (outro aparelho) se junta à captura: não é conflito
+    if (ev.tipo !== 'soltura' && dono && dono !== criador) { rid = `${ev.rid}-CONFLITO-${criador}`; if (ev.tipo === 'criar') conflitos++; }
     const e2 = { ...ev, rid, snap: { ...ev.snap, id: rid, conflito: rid !== ev.rid }, enviado: true, importado: true };
     if (ev.tipo === 'criar' && !criadores.has(rid)) criadores.set(rid, criador);
     await DB.put('eventos', e2); existentes.set(e2.uid, e2); afetados.add(rid); novos++;
@@ -819,11 +871,13 @@ async function importarPacote(p) {
 }
 /* O estado do animal é sempre o último evento em ordem de tempo */
 async function reconstruir(rid) {
-  const evs = (await DB.byIndex('eventos', 'rid', rid)).sort((a, b) => a.ts.localeCompare(b.ts) || a.uid.localeCompare(b.uid));
+  // a captura ('criar') é sempre a base; as demais alterações (inclusive a soltura feita em outro aparelho) entram por cima, em ordem de tempo
+  const evs = (await DB.byIndex('eventos', 'rid', rid)).sort((a, b) => ((a.tipo === 'criar' ? 0 : 1) - (b.tipo === 'criar' ? 0 : 1)) || a.ts.localeCompare(b.ts) || a.uid.localeCompare(b.uid));
   if (!evs.length) return;
   let est = null;
   for (const e of evs) est = (!est || !e.patch) ? clone(e.snap) : aplicarPatch(est, e.patch);
   est.id = rid; est.conflito = evs.some(e => e.snap?.conflito);
+  if (evs.some(e => e.tipo === 'criar')) delete est.externo;
   await DB.put('animais', est);
 }
 
@@ -873,7 +927,7 @@ async function rotear() {
   saidaPendente = null; S.vez = (S.vez || 0) + 1;
   $$('nav.barra a').forEach(a => a.classList.toggle('at', a.dataset.r === r || (r === 'animal' && a.dataset.r === 'lista')));
   atualizarCabecalho(); window.scrollTo(0, 0);
-  const telas = { inicio: telaInicio, novo: () => telaAnimal(null), animal: () => telaAnimal(decodeURIComponent(arg)), lista: telaLista, solturas: () => telaSolturas(arg ? decodeURIComponent(arg) : ''), ficha: () => telaFicha(decodeURIComponent(arg || '')), sync: telaSync, config: () => telaConfig(arg) };
+  const telas = { inicio: telaInicio, novo: () => telaAnimal(null), animal: () => telaAnimal(decodeURIComponent(arg)), lista: telaLista, solturas: () => telaSolturas(arg ? decodeURIComponent(arg) : ''), ficha: () => telaFicha(decodeURIComponent(arg || '')), soltura: () => telaSoltura(arg), sync: telaSync, config: () => telaConfig(arg) };
   await (telas[r] || telaInicio)();
 }
 window.addEventListener('hashchange', rotear);
@@ -1011,7 +1065,7 @@ async function telaInicio() {
   }
   if (!siglaDe(u)) h += `<div class="msg erro">${esc(u.nome)} ainda não tem sigla no cadastro da equipe. Sem ela o app não gera o código dos animais. O coordenador técnico define em Ajustes › Equipe.</div>`;
   if (ehCoordTec()) {
-    const semNum = S.animais.filter(a => !a.anulado && !a.conflito && !a.numCampo).length;
+    const semNum = S.animais.filter(a => !a.anulado && !a.conflito && !a.externo && !a.numCampo).length;
     if (semNum) h += `<div class="msg info">${semNum} animal(is) ainda sem Nº de campo (ID) da planilha do IAT. Atribua em Ajustes › Dados depois de consolidar os pacotes.</div>`;
     const mesesSemSaz = [...Array(12)].map((_, i) => i + 1).filter(m => !S.cad.parametros.sazonalidade?.[m]);
     if (mesesSemSaz.includes(new Date().getMonth() + 1)) h += `<div class="msg aviso">Sazonalidade (seca/úmida) do mês atual não definida. Complete em Ajustes › Listas e limites.</div>`;
@@ -1024,12 +1078,12 @@ async function telaInicio() {
   if (naoEnv.length && !navigator.onLine) h += `<button class="btn bloco" id="hB" style="margin-bottom:12px">⤓ Sem sinal? Gerar arquivo do dia para o WhatsApp</button>`;
   if (Persist.estado === false) h += `<div class="msg aviso">O navegador não garantiu armazenamento permanente. Instale o app na tela inicial e envie os dados com frequência.</div>`;
 
-  const pend = S.animais.filter(a => !a.anulado && !DESTINOS_FINAIS.includes(a.destino.tipo)).sort((a, b) => a.dataCaptura.localeCompare(b.dataCaptura));
+  const pend = S.animais.filter(a => !a.anulado && !a.externo && !DESTINOS_FINAIS.includes(a.destino.tipo) && !soltoPorOutro(a)).sort((a, b) => a.dataCaptura.localeCompare(b.dataCaptura));
   const conf = S.animais.filter(a => a.conflito && !a.anulado);
   h += `<div class="grade">
     <a class="btn pri" href="#novo">＋ Nova captura<small>próximo: ${esc(proximoCodigo(hojeISO()) || '—')}</small></a>
     <a class="btn" href="#lista">☰ Animais<small>${S.animais.filter(a => !a.anulado).length} registros</small></a>
-    <a class="btn" href="#sync">⇅ Enviar<small>${naoEnv.length} pendente(s)</small></a>
+    <a class="btn" href="#soltura">🕊 Registrar soltura<small>de qualquer animal</small></a>
     <a class="btn" href="#solturas">🗺 Solturas<small>por espécie</small></a>
   </div>`;
   h += `<div class="cartao" style="margin-top:12px"><h2>Animais sem destino final (${pend.length})</h2>`;
@@ -1044,6 +1098,11 @@ async function telaInicio() {
       <h3>Sem ficha (${semFicha.length})</h3>${semFicha.map(a => itemAnimal(a, DESTINOS[a.destino.tipo])).join('') || '<p class="suave">Nenhum.</p>'}
       <h3>Não assinadas (${abertas.length})</h3>${abertas.map(a => itemAnimal(a, `ficha aberta em ${fmtData(a.ficha.dataAtendimento)}`)).join('') || '<p class="suave">Nenhuma.</p>'}</div>`;
   }
+  if (ehCoord()) {
+    const semCap = S.animais.filter(a => a.externo && !a.anulado), div = S.animais.filter(a => !a.externo && a.solturaEspecieId && a.especieId && a.solturaEspecieId !== a.especieId);
+    if (semCap.length) h += `<div class="cartao"><h2>Solturas aguardando a captura (${semCap.length})</h2><p class="suave">Registradas por quem soltou; o registro de captura ainda não chegou a este aparelho. Consolide os pacotes de todos.</p>${semCap.map(a => itemAnimal(a)).join('')}</div>`;
+    if (div.length) h += `<div class="cartao"><h2>Espécie diferente entre captura e soltura (${div.length})</h2>${div.map(a => itemAnimal(a, `soltura registrada como ${especie(a.solturaEspecieId)?.cientifico || '?'}`)).join('')}</div>`;
+  }
   if (conf.length) h += `<div class="cartao"><h2>Conflitos de numeração (${conf.length})</h2><p class="suave">Mesmo ID lançado em dois aparelhos. O coordenador deve anular um deles ou corrigir.</p>${conf.map(a => itemAnimal(a)).join('')}</div>`;
   el.innerHTML = h;
   $('#hB') && ($('#hB').onclick = gerarArquivoDoDia);
@@ -1051,10 +1110,12 @@ async function telaInicio() {
 }
 function itemAnimal(a, extra = '') {
   const e = espR(a);
+  if (a.externo) return `<div class="item" data-sol="${esc(a.id)}"><div><b>${esc(rotuloCompleto(a))}</b> · <i>${esc(e.cientifico || '?')}</i><br><span class="suave">soltura em ${fmtData(a.destino.data)} · captura em outro aparelho ${extra ? '· ' + esc(extra) : ''}</span></div><span class="etq fim">soltura</span></div>`;
+  if (soltoPorOutro(a)) extra = (extra ? extra + ' · ' : '') + 'solto por outra pessoa (informado pelo coordenador)';
   const t = a.anulado ? '<span class="etq anulado">anulado</span>' : a.conflito ? '<span class="etq conf">conflito</span>' : DESTINOS_FINAIS.includes(a.destino.tipo) ? `<span class="etq fim">${esc(DESTINOS[a.destino.tipo])}</span>` : `<span class="etq aberto">${a.destino.tipo === 'atendimento' ? 'em atendimento' : 'sem destino'}</span>`;
   return `<div class="item" data-id="${esc(a.id)}"><div><b>${esc(rotuloCompleto(a))}</b> · <i>${esc(e?.cientifico || '?')}</i><br><span class="suave">${esc(e?.popular || '')} · ${fmtData(a.dataCaptura)} ${extra ? '· ' + esc(extra) : ''}</span></div>${t}</div>`;
 }
-function ligarItens() { $$('.item[data-id]').forEach(i => i.onclick = () => location.hash = '#animal/' + encodeURIComponent(i.dataset.id)); }
+function ligarItens() { $$('.item[data-id]').forEach(i => i.onclick = () => location.hash = '#animal/' + encodeURIComponent(i.dataset.id)); $$('.item[data-sol]').forEach(i => i.onclick = () => location.hash = '#soltura/' + encodeURIComponent(i.dataset.sol)); }
 
 /* =========================================================
    Solturas por espécie (consulta em campo, sem internet)
@@ -1076,13 +1137,135 @@ async function telaSolturas(arg) {
     if (pos) for (const s of lista) { s.d = Geo.distM(pos.lat, pos.lon, s.lat, s.lon); s.rumo = rumo(pos.lat, pos.lon, s.lat, s.lon); }
     lista.sort((a, b) => pos ? a.d - b.d : (b.data || '').localeCompare(a.data || ''));
     box.innerHTML = `${pos ? `<div class="cartao"><h2>Posso soltar aqui?</h2>${avaliarPontoSoltura(lista, pos).map(v => `<div class="msg ${v.ok ? 'ok' : 'erro'}">${v.ok ? '✔' : '✖'} ${esc(v.t)}</div>`).join('')}</div>` : ''}
-      <div class="cartao"><h2>${lista.length} soltura(s) de <i>${esc(e.cientifico)}</i></h2>${svgMapaSolturas(lista, pos)}
+      <div class="cartao"><h2>${lista.length} soltura(s) de <i>${esc(e.cientifico)}</i></h2><div id="mapaSol"></div>
       ${lista.map(s => `<div class="item" style="cursor:default"><div><b>${esc(s.rot)}</b> · ${fmtData(s.data)}<br><span class="suave">${esc(s.origem)}${pos ? ` · ${fmtDist(s.d)} para ${s.rumo}` : ''}</span></div><a class="etq" href="${linkMapa(s.lat, s.lon)}" target="_blank" rel="noopener">abrir no mapa</a></div>`).join('') || '<p class="suave">Nenhuma soltura registrada desta espécie.</p>'}
       <p class="suave">"Abrir no mapa" usa o Google Maps. Sem sinal, funciona se a região tiver sido baixada antes no Google Maps (Mapas off-line).</p></div>`;
+    mapaSolturas($('#mapaSol'), lista, pos);
   };
   widgetEspecie($('#sEsp'), espSolturas, v => { espSolturas = v; desenhar(); });
   widgetPonto($('#sPos'), null, p => { pos = p; desenhar(); });
   desenhar();
+}
+
+/* =========================================================
+   Soltura de animal capturado em outro aparelho (pelo código da etiqueta)
+   ========================================================= */
+const RE_CODIGO = /^[A-Z]{2,3}-\d{6}-\d{2,3}$/;
+function normalizarCodigo(t) {
+  t = (t || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  const m = t.match(/^ID\s*0*(\d{1,4})$/); if (m) return `ID ${padID(m[1])}`;
+  return t.replace(/\s/g, '');
+}
+function acharAnimal(cod) { return S.animais.find(a => a.id === cod || (a.numCampo && `ID ${padID(a.numCampo)}` === cod)); }
+const soltoPorOutro = a => (S.cad.solturasEquipe || []).some(x => x.cod === a.id) && a.destino.tipo !== 'soltura';
+
+function validarSolturaExterna(r) {
+  const E = [], A = [], P = S.cad.parametros, hoje = hojeISO(), ok = v => v !== undefined && v !== null && String(v).trim() !== '';
+  if (!RE_CODIGO.test(r.id) && !/^ID \d{3,4}$/.test(r.id)) E.push('Código inválido. Use o código da etiqueta (ex.: PA-011226-01) ou o ID (ex.: ID 212).');
+  if (!ok(r.especieId)) E.push('Escolha a espécie.');
+  if (!ok(r.destino.data)) E.push('Informe a data da soltura.'); else if (r.destino.data > hoje) E.push('A data da soltura não pode ser no futuro.');
+  if (!ok(r.soltura.areaId)) E.push('Escolha a área de soltura.');
+  if (!r.soltura.ponto || !isFinite(r.soltura.ponto.lat)) E.push('Coordenada de soltura é obrigatória.');
+  if (!ok(r.soltura.responsavelId)) E.push('Escolha o responsável pela soltura.');
+  else { const st = situacaoPessoa(pessoa(r.soltura.responsavelId), r.destino.data || hoje); if (!st.ok) E.push(`Responsável pela soltura irregular: ${st.prob.join('; ')}.`); }
+  if (r.soltura.ponto && isFinite(r.soltura.ponto.lat)) {
+    const ar = area(r.soltura.areaId);
+    if (ar) { const d = Geo.distAteArea(r.soltura.ponto.lat, r.soltura.ponto.lon, ar); if (d !== null && d > P.tolSolturaM) A.push({ cod: 'soltura_fora', texto: `Soltura a ${Math.round(d)} m fora da área "${ar.nome}" (tolerância: ${P.tolSolturaM} m).` }); }
+    const prox = solturasProximas(r);
+    if (prox.length) A.push({ cod: 'soltura_proxima', texto: `Soltura a menos de ${P.espacamentoSolturaM} m de ${prox.length} soltura(s) anterior(es) da mesma espécie: ${prox.map(p => `${p.s.rot} (${Math.round(p.d)} m)`).join(', ')}.` });
+    if (r.soltura.ponto.prec && r.soltura.ponto.prec > P.precisaoGpsM) A.push({ cod: 'gps_soltura', texto: `Precisão do GPS na soltura de ±${Math.round(r.soltura.ponto.prec)} m (limite: ${P.precisaoGpsM} m).` });
+  }
+  return { erros: E, avisos: A };
+}
+
+async function telaSoltura(arg) {
+  const u = usuario(), el = $('#tela');
+  if (!u) { location.hash = '#inicio'; return; }
+  $('#titulo').textContent = 'Registrar soltura';
+  const cod = arg ? normalizarCodigo(decodeURIComponent(arg)) : '';
+  if (!cod) {
+    el.innerHTML = `<div class="cartao"><h2>Qual animal vai ser solto?</h2>
+      <p class="suave">Digite o código da etiqueta do saco ou da caixa (ex.: PA-011226-01) ou o ID (ex.: ID 212). O animal pode ter sido capturado por qualquer pessoa, em qualquer aparelho.</p>
+      <input id="sCod" autocapitalize="characters" placeholder="PA-011226-01" style="text-transform:uppercase"><button class="btn pri bloco" id="sBus">Continuar</button></div>
+      <div class="cartao"><h2>Animais sem destino neste aparelho</h2>${S.animais.filter(a => !a.anulado && !a.externo && !DESTINOS_FINAIS.includes(a.destino.tipo)).map(a => itemAnimal(a)).join('') || '<p class="suave">Nenhum.</p>'}</div>`;
+    ligarItens();
+    const ir = () => { const c = normalizarCodigo($('#sCod').value); if (!c) return toast('Digite o código.'); location.hash = '#soltura/' + encodeURIComponent(c); };
+    $('#sBus').onclick = ir; $('#sCod').onkeydown = e => { if (e.key === 'Enter') ir(); };
+    return;
+  }
+  const local = acharAnimal(cod);
+  if (local && !local.externo) { location.replace('#animal/' + encodeURIComponent(local.id)); return; } // a captura está neste aparelho: soltura no próprio registro
+  const original = local || null;
+  const r = original ? clone(original) : { id: cod, externo: true, especieId: '', destino: { tipo: 'soltura', data: hojeISO() }, soltura: { areaId: '', ponto: null, responsavelId: u.id, hora: horaLocal() }, obsSoltura: '', fotosSoltura: [], avisosSoltura: [] };
+  if (!RE_CODIGO.test(cod) && !/^ID \d{3,4}$/.test(cod)) { el.innerHTML = `<div class="msg erro">"${esc(cod)}" não parece um código de etiqueta (ex.: PA-011226-01) nem um ID (ex.: ID 212).</div><a class="btn bloco" href="#soltura">Voltar</a>`; return; }
+  const solts = S.cad.areas.filter(a => a.tipo === 'soltura' && a.ativo !== false), fotosNovas = [];
+  el.innerHTML = `<div class="msg info"><b>${esc(cod)}</b> não foi capturado neste aparelho. A soltura fica registrada aqui e, na consolidação, se junta ao registro de quem capturou.</div>
+    <div id="errosSol"></div>
+    <div class="cartao"><h2>Soltura</h2>
+      ${L('Espécie (confira com a etiqueta)', true)}<div id="sEsp2"></div>
+      <div class="linha"><div>${L('Data', true)}<input id="sData" type="date" max="${hojeISO()}" value="${esc(r.destino.data)}"></div><div>${L('Hora')}<input id="sHora" type="time" value="${esc(r.soltura.hora || '')}"></div></div>
+      ${L('Área de soltura', true)}<select id="sArea">${opcoes(solts.map(a => [a.id, a.nome]), r.soltura.areaId)}</select>
+      ${L('Coordenada da soltura', true)}<div id="sPto"></div><div id="sProx"></div>
+      ${L('Responsável pela soltura', true)}<select id="sResp">${opcoes(S.cad.equipe.filter(p => p.ativo).map(p => { const st = situacaoPessoa(p); return [p.id, p.nome + (st.ok ? '' : ' (irregular)'), !st.ok]; }), r.soltura.responsavelId)}</select>
+      ${L('Fotos da soltura')}<div class="gps"><label class="btn" style="margin:0">📷 Câmera<input id="sCam" type="file" accept="image/*" capture="environment" class="oculto"></label><label class="btn" style="margin:0">🖼 Galeria<input id="sGal" type="file" accept="image/*" multiple class="oculto"></label></div><div class="fotos" id="sFotos"></div>
+      ${L('Observações')}<textarea id="sObs">${esc(r.obsSoltura || '')}</textarea></div>
+    <button class="btn pri bloco" id="sSalvar">💾 Salvar soltura neste celular</button>
+    ${original ? `<div class="cartao" style="margin-top:12px"><h2>Histórico</h2><div id="hist"></div></div>` : ''}`;
+  widgetEspecie($('#sEsp2'), r.especieId, v => { r.especieId = v; prox(); });
+  const wP = widgetPonto($('#sPto'), r.soltura.ponto, p => {
+    r.soltura.ponto = p;
+    const dentro = solts.find(a => Geo.distAteArea(p.lat, p.lon, a) === 0); if (dentro) $('#sArea').value = dentro.id;
+    prox();
+  });
+  function prox() {
+    const box = $('#sProx'); if (!r.especieId) { box.innerHTML = ''; return; }
+    const l = solturasDaEspecie(espR(r).cientifico, r.id), pr = r.soltura.ponto ? solturasProximas(r) : [];
+    box.innerHTML = `<button type="button" class="btn bloco" id="sMapa">🗺 Mapa das solturas desta espécie (${l.length})</button>` + (pr.length ? `<div class="msg aviso">A menos de ${S.cad.parametros.espacamentoSolturaM} m: ${pr.map(p => `${esc(p.s.rot)} (${Math.round(p.d)} m)`).join(', ')}</div>` : '');
+    $('#sMapa').onclick = () => { dialogo(`<h3><i>${esc(espR(r).cientifico)}</i></h3><div id="dlgMapa"></div>${r.soltura.ponto ? avaliarPontoSoltura(l, r.soltura.ponto).map(v => `<div class="msg ${v.ok ? 'ok' : 'aviso'}">${v.ok ? '✔' : '✖'} ${esc(v.t)}</div>`).join('') : ''}`); mapaSolturas($('#dlgMapa'), l, r.soltura.ponto); };
+  }
+  prox();
+  const desenharFotos = async () => { const salvas = original ? await DB.byIndex('fotos', 'rid', original.id) : []; const box = $('#sFotos'); box.innerHTML = ''; for (const f of [...salvas, ...fotosNovas]) { const i = document.createElement('img'); i.src = URL.createObjectURL(f.blob); box.appendChild(i); } };
+  const addF = async e => { const cam = e.target.id === 'sCam', arqs = [...e.target.files]; e.target.value = ''; const pa = cam ? gpsAgora() : Promise.resolve(null);
+    for (const arq of arqs) { try { const orig = await Exif.ler(arq), blob = await comprimirFoto(arq); let geo = isFinite(orig.lat) ? { lat: orig.lat, lon: orig.lon, prec: null, origem: 'foto' } : null; if (!geo) { const p = await pa; if (p) geo = { ...p, origem: 'gps' }; } fotosNovas.push({ uid: `${S.disp.devId}-F${Date.now().toString(36)}${uidAleatorio(3)}`, blob, ts: new Date().toISOString(), geo }); } catch { toast('Não foi possível ler uma das fotos.'); } }
+    desenharFotos(); };
+  $('#sCam').onchange = addF; $('#sGal').onchange = addF; desenharFotos();
+  if (original) desenharHistorico(original.id);
+  const ler = () => { const x = clone(r); x.destino.data = $('#sData').value; x.soltura.hora = $('#sHora').value; x.soltura.areaId = $('#sArea').value; x.soltura.responsavelId = $('#sResp').value; x.soltura.ponto = wP.valor(); x.obsSoltura = $('#sObs').value.trim(); return x; };
+  const inicial = JSON.stringify(ler());
+  saidaPendente = async () => (JSON.stringify(ler()) === inicial && !fotosNovas.length) ? true : confirmar('Há dados não salvos nesta soltura. Sair mesmo assim?', 'Sair sem salvar');
+  saidaPendente.hash = location.hash;
+  $('#sSalvar').onclick = async () => {
+    const x = ler(), { erros, avisos } = validarSolturaExterna(x);
+    if (erros.length) { $('#errosSol').innerHTML = `<div class="msg erro"><b>Não é possível salvar:</b><ul style="margin:6px 0 0;padding-left:18px">${erros.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`; $('#errosSol').scrollIntoView({ block: 'center' }); return; }
+    $('#errosSol').innerHTML = '';
+    const ant = new Map((original?.avisosSoltura || []).map(a => [a.cod, a.justificativa]));
+    if (avisos.length) {
+      const ok = await dialogo(`<h3>Confira antes de salvar</h3>${avisos.map((a, i) => `<div class="msg aviso">${esc(a.texto)}</div><textarea data-j="${i}" placeholder="Justificativa">${esc(ant.get(a.cod) || '')}</textarea>`).join('')}`,
+        [{ t: 'Voltar e corrigir', v: false }, { t: 'Salvar', v: true, pri: true, antes: () => { for (const t of $$('[data-j]', $('#dlg'))) if (t.value.trim().length < 5) { toast('Justifique cada aviso.'); return false; } } }]);
+      if (!ok) return;
+      $$('[data-j]', $('#dlg')).forEach(t => avisos[Number(t.dataset.j)].justificativa = t.value.trim());
+    }
+    const agora = new Date().toISOString();
+    for (const f of fotosNovas) {
+      const geo = f.geo || (x.soltura.ponto ? { lat: x.soltura.ponto.lat, lon: x.soltura.ponto.lon, prec: x.soltura.ponto.prec, origem: 'ponto da soltura' } : null);
+      let blob = f.blob; try { blob = await Exif.gravar(f.blob, { ...(geo || {}), quando: new Date(f.ts), descricao: `${x.id} - soltura - ${espR(x).cientifico || ''}` }); } catch { }
+      await DB.put('fotos', { uid: f.uid, rid: x.id, blob, ts: f.ts, geo, enviado: false }); x.fotosSoltura = [...(x.fotosSoltura || []), f.uid];
+    }
+    x.avisosSoltura = avisos.map(a => ({ ...a, por: u.id, em: agora })); x.solturaEspecieId = x.especieId;
+    x.solturaRegistradaPor = u.id; x.solturaRegistradaEm = agora; x._ref = refsDe(x);
+    // só os campos da soltura: na junção com a captura, nada além disso é tocado
+    const patch = { 'destino.tipo': 'soltura', 'destino.data': x.destino.data, 'soltura.areaId': x.soltura.areaId, 'soltura.ponto': x.soltura.ponto, 'soltura.responsavelId': x.soltura.responsavelId, 'soltura.hora': x.soltura.hora,
+      fotosSoltura: x.fotosSoltura || [], obsSoltura: x.obsSoltura, avisosSoltura: x.avisosSoltura, solturaEspecieId: x.especieId, solturaRegistradaPor: u.id, solturaRegistradaEm: agora, '_ref.areaSoltura': x._ref.areaSoltura, '_ref.respSoltura': x._ref.respSoltura };
+    const mud = original ? diferencas(original, x).map(({ campo, rotulo, de, para }) => ({ campo, rotulo, de, para })) : [{ campo: 'destino.tipo', rotulo: 'Soltura registrada (animal capturado em outro aparelho)', de: '', para: 'soltura' }];
+    // registra o evento com o patch da soltura (sem herdar o aparelho de quem capturou)
+    S.disp.seq = (S.disp.seq || 0) + 1; await salvarDisp();
+    const ev = { uid: `${S.disp.devId}-${String(S.disp.seq).padStart(6, '0')}`, dev: S.disp.devId, devNome: S.disp.nome, seq: S.disp.seq, ts: agora, dia: hojeISO(), por: u.id, porNome: u.nome,
+      tipo: 'soltura', rid: x.id, snap: x, patch, mud, motivo: original ? 'Correção da soltura' : '', avisos: x.avisosSoltura, versaoApp: VERSAO_APP, cadVersao: S.cad.versao, enviado: false };
+    await DB.tx(['eventos', 'animais'], 'readwrite', t => { t.objectStore('eventos').put(ev); t.objectStore('animais').put(x); });
+    const i = S.animais.findIndex(a => a.id === x.id); if (i >= 0) S.animais[i] = x; else S.animais.push(x);
+    atualizarPendentes(); saidaPendente = null; Sync.tentarAutomatico();
+    toast(`Soltura de ${x.id} salva neste celular.`); location.hash = '#soltura/' + encodeURIComponent(x.id); if (original) rotear();
+  };
 }
 
 /* =========================================================
@@ -1283,6 +1466,7 @@ async function telaAnimal(id) {
   const u = usuario(), el = $('#tela');
   if (!u) { location.hash = '#inicio'; return; }
   const original = id ? S.animais.find(a => a.id === id) : null;
+  if (original?.externo) { location.replace('#soltura/' + encodeURIComponent(id)); return; }
   if (id && !original) { el.innerHTML = `<div class="msg erro">Registro ${esc(id)} não encontrado neste celular.</div>`; return; }
   if (!original) {
     const st = situacaoPessoa(u);
@@ -1305,6 +1489,7 @@ async function telaAnimal(id) {
   if (original?.conflito) h += `<div class="msg erro">Conflito de numeração: este ID também foi lançado em outro aparelho. Confira com a equipe e anule o registro errado.</div>`;
   if (!original) h += `<div class="msg info">Código deste animal: <b id="codPrev">${esc(proximoCodigo(r.dataCaptura))}</b>. Use-o na etiqueta do saco ou da caixa. O Nº de campo (ID) da planilha do IAT é dado na consolidação.</div>`;
   else h += `<div class="msg info">Código: <b>${esc(original.id)}</b> · Nº de campo (IAT): <b>${original.numCampo ? 'ID ' + padID(original.numCampo) : 'ainda não atribuído'}</b></div>`;
+  if (original?.solturaRegistradaPor) h += `<div class="msg info">Soltura registrada por <b>${esc(pessoa(original.solturaRegistradaPor)?.nome || '')}</b> em outro aparelho (${fmtDataHora(original.solturaRegistradaEm)}).${original.obsSoltura ? ' Obs.: ' + esc(original.obsSoltura) : ''}${(original.avisosSoltura || []).map(a => `<br>⚠ ${esc(a.texto)} Justificativa: ${esc(a.justificativa)}`).join('')}</div>`;
   h += `<div id="errosForm"></div>
   <div class="cartao"><h2>Captura</h2>
     <div class="linha"><div>${campo('dataCaptura', 'Data', 'date', true, `max="${hoje}"`)}</div><div>${campo('horaCaptura', 'Hora', 'time', false)}</div></div>
@@ -1404,7 +1589,7 @@ async function telaAnimal(id) {
     const lerDoForm = lerForm(); const prox = solturasProximas(lerDoForm);
     const todas = solturasDaEspecie(espR(lerDoForm).cientifico, r.id).length;
     box.innerHTML = `<button type="button" class="btn bloco" id="btMapaSol">🗺 Mapa das solturas desta espécie (${todas})</button>` + (!r.soltura.ponto ? '' : prox.length ? `<div class="msg aviso">A menos de ${C.parametros.espacamentoSolturaM} m: ${prox.map(p => `${esc(p.s.rot)} (${Math.round(p.d)} m)`).join(', ')}</div>` : `<p class="suave">${todas} soltura(s) anterior(es) desta espécie; nenhuma a menos de ${C.parametros.espacamentoSolturaM} m.</p>`);
-    $('#btMapaSol').onclick = () => { const x = lerForm(), l = solturasDaEspecie(espR(x).cientifico, x.id); dialogo(`<h3><i>${esc(espR(x).cientifico)}</i></h3>${svgMapaSolturas(l, x.soltura.ponto)}${x.soltura.ponto ? avaliarPontoSoltura(l, x.soltura.ponto).map(v => `<div class="msg ${v.ok ? 'ok' : 'aviso'}">${v.ok ? '✔' : '✖'} ${esc(v.t)}</div>`).join('') : ''}`); };
+    $('#btMapaSol').onclick = () => { const x = lerForm(), l = solturasDaEspecie(espR(x).cientifico, x.id); dialogo(`<h3><i>${esc(espR(x).cientifico)}</i></h3><div id="dlgMapa"></div>${x.soltura.ponto ? avaliarPontoSoltura(l, x.soltura.ponto).map(v => `<div class="msg ${v.ok ? 'ok' : 'aviso'}">${v.ok ? '✔' : '✖'} ${esc(v.t)}</div>`).join('') : ''}`); mapaSolturas($('#dlgMapa'), l, x.soltura.ponto); };
   }
   // mostrar/ocultar blocos do destino
   const atualizarDestino = () => {
@@ -1528,7 +1713,7 @@ async function telaAnimal(id) {
 
 async function desenharHistorico(rid) {
   const evs = (await DB.byIndex('eventos', 'rid', rid)).sort((a, b) => a.ts.localeCompare(b.ts));
-  const nomes = { criar: 'Cadastro', alterar: 'Alteração', anular: 'Anulação' };
+  const nomes = { criar: 'Cadastro', alterar: 'Alteração', anular: 'Anulação', soltura: 'Soltura' };
   if (!$('#hist')) return;
   $('#hist').innerHTML = evs.map(e => `<div class="hist"><b>${nomes[e.tipo] || e.tipo}</b> · ${fmtDataHora(e.ts)} · ${esc(e.porNome || e.por)} <span class="suave">(${esc(e.devNome || e.dev)}${e.enviado ? '' : ', não enviado'})</span>
     ${e.mud?.length ? `<br>${e.mud.map(m => `${esc(m.rotulo)}: ${esc(valorLegivel(m.campo, m.de))} → ${esc(valorLegivel(m.campo, m.para))}`).join('<br>')}` : ''}
@@ -2077,7 +2262,7 @@ async function cfgListas(el) {
 }
 
 async function cfgDados(el) {
-  const pendNum = S.animais.filter(a => !a.anulado && !a.conflito && !a.numCampo), rep = numCampoRepetidos();
+  const pendNum = S.animais.filter(a => !a.anulado && !a.conflito && !a.externo && !a.numCampo), rep = numCampoRepetidos();
   const ontem = dataLocalISO(new Date(Date.now() - 86400000));
   el.innerHTML = `${ehCoordTec() ? `<div class="cartao"><h2>Nº de campo (ID da planilha do IAT)</h2>
     ${rep.length ? `<div class="msg erro">Nº de campo repetido: ${rep.map(([n, l]) => `ID ${padID(n)} em ${l.map(esc).join(' e ')}`).join('; ')}. Isso acontece quando dois aparelhos atribuem números. Anule ou corrija.</div>` : ''}
